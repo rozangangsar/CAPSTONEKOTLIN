@@ -1,0 +1,63 @@
+package com.example.smart_insole_gait_app
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+object BleProtocol {
+    const val SERVICE_UUID = "7d2ea28a-f7bd-485a-bd9d-92ad6ecfe93e"
+    const val DATA_UUID = "8d53dc1d-1db7-4cd3-868b-8a527460aa84"
+    const val CONTROL_UUID = "44b16861-5f8e-4f69-9f94-2a7d9c566f31"
+    const val VERSION = 1
+    const val MAGIC = 0x5349
+    const val FLAG_IMU = 0x01
+    const val SYNC_REQUEST = 0x01
+    const val SYNC_RESPONSE = 0x02
+    const val MIN_MTU = 64
+
+    fun decodeSensorPacket(deviceId: String, bytes: ByteArray, receiveNs: Long): RawSensorPacket? {
+        if (bytes.size < 22) return null
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (buffer.short.toInt() and 0xffff != MAGIC) return null
+        if (buffer.get().toInt() and 0xff != VERSION) return null
+        val side = when (buffer.get().toInt() and 0xff) {
+            0 -> InsoleSide.LEFT
+            1 -> InsoleSide.RIGHT
+            else -> return null
+        }
+        val flags = buffer.get().toInt() and 0xff
+        val fsrCount = buffer.get().toInt() and 0xff
+        val payloadLength = buffer.short.toInt() and 0xffff
+        val expectedLength = 20 + fsrCount * 2 + (if (flags and FLAG_IMU != 0) 12 else 0) + 2
+        if (payloadLength != bytes.size || expectedLength != bytes.size) return null
+        if (crc16(bytes, bytes.size - 2) != ByteBuffer.wrap(bytes, bytes.size - 2, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xffff) return null
+
+        val sequence = buffer.int.toLong() and 0xffff_ffffL
+        val timestampUs = buffer.long
+        val sensors = List(fsrCount) { buffer.short.toInt() and 0xffff }
+        val imu = if (flags and FLAG_IMU != 0) List(6) { buffer.short.toInt() } else emptyList()
+        return RawSensorPacket(deviceId, side, sequence, timestampUs, sensors, imu, receiveNs)
+    }
+
+    fun syncRequest(requestId: Int): ByteArray = ByteBuffer.allocate(4)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .put(SYNC_REQUEST.toByte())
+        .put(VERSION.toByte())
+        .putShort(requestId.toShort())
+        .array()
+
+    fun decodeSyncResponse(bytes: ByteArray): Pair<Int, Long>? {
+        if (bytes.size != 12) return null
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (buffer.get().toInt() and 0xff != SYNC_RESPONSE || buffer.get().toInt() and 0xff != VERSION) return null
+        return (buffer.short.toInt() and 0xffff) to buffer.long
+    }
+
+    internal fun crc16(bytes: ByteArray, length: Int = bytes.size): Int {
+        var crc = 0xffff
+        repeat(length) { index ->
+            crc = crc xor ((bytes[index].toInt() and 0xff) shl 8)
+            repeat(8) { crc = if (crc and 0x8000 != 0) (crc shl 1 xor 0x1021) and 0xffff else (crc shl 1) and 0xffff }
+        }
+        return crc
+    }
+}
