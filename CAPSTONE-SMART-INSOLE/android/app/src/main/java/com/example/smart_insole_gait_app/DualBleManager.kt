@@ -1,0 +1,328 @@
+package com.example.smart_insole_gait_app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+sealed interface BleEvent {
+    data class Packet(val value: RawSensorPacket) : BleEvent
+    data class ClockAnchor(val side: InsoleSide, val deviceUs: Long, val midpointAndroidNs: Long, val rttNs: Long) : BleEvent
+    data class State(val side: InsoleSide, val deviceId: String?, val status: ConnectionStatus, val message: String? = null) : BleEvent
+}
+
+class DualBleManager(private val context: Context, private val scope: CoroutineScope) {
+    private val eventsChannel = Channel<BleEvent>(Channel.BUFFERED)
+    val events = eventsChannel.receiveAsFlow()
+    private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)
+    private val adapter: BluetoothAdapter? get() = bluetoothManager?.adapter
+    private val scanner: BluetoothLeScanner? get() = adapter?.bluetoothLeScanner
+    private var scanning = false
+    private var retryJob: Job? = null
+
+    private val connections = mapOf(
+        InsoleSide.LEFT to InsoleConnection(context, InsoleSide.LEFT, "SmartInsole-Left", scope, eventsChannel, ::ensureScanning),
+        InsoleSide.RIGHT to InsoleConnection(context, InsoleSide.RIGHT, "SmartInsole-Right", scope, eventsChannel, ::ensureScanning),
+    )
+
+    private val scanCallback = object : ScanCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val name = result.device.name ?: result.scanRecord?.deviceName ?: return
+            connections.values.firstOrNull { it.expectedName == name }?.connect(result.device)
+            if (connections.values.all { it.isBusyOrConnected }) stopScan()
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            scanning = false
+            connections.values.filter { !it.isBusyOrConnected }.forEach {
+                eventsChannel.trySend(BleEvent.State(it.side, null, ConnectionStatus.DISCONNECTED, "BLE scan failed: $errorCode"))
+            }
+            scheduleRetry()
+        }
+    }
+
+    fun start() = ensureScanning()
+
+    @SuppressLint("MissingPermission")
+    fun stop() {
+        retryJob?.cancel()
+        if (scanning && hasPermissions()) runCatching { scanner?.stopScan(scanCallback) }
+        scanning = false
+        connections.values.forEach(InsoleConnection::close)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun ensureScanning() {
+        if (connections.values.all { it.isBusyOrConnected }) return
+        if (!hasPermissions()) {
+            connections.values.filter { !it.isBusyOrConnected }.forEach {
+                eventsChannel.trySend(BleEvent.State(it.side, null, ConnectionStatus.DISCONNECTED, "Bluetooth permission required"))
+            }
+            scheduleRetry()
+            return
+        }
+        if (adapter?.isEnabled != true || scanner == null) {
+            connections.values.filter { !it.isBusyOrConnected }.forEach {
+                eventsChannel.trySend(BleEvent.State(it.side, null, ConnectionStatus.DISCONNECTED, "Bluetooth is off"))
+            }
+            scheduleRetry()
+            return
+        }
+        if (scanning) return
+        scanning = true
+        connections.values.filter { !it.isBusyOrConnected }.forEach {
+            eventsChannel.trySend(BleEvent.State(it.side, null, ConnectionStatus.SCANNING))
+        }
+        scanner?.startScan(scanCallback)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopScan() {
+        if (!scanning || !hasPermissions()) return
+        runCatching { scanner?.stopScan(scanCallback) }
+        scanning = false
+    }
+
+    private fun scheduleRetry() {
+        if (retryJob?.isActive == true) return
+        retryJob = scope.launch {
+            delay(2_000)
+            retryJob = null
+            ensureScanning()
+        }
+    }
+
+    private fun hasPermissions(): Boolean = Build.VERSION.SDK_INT < 31 ||
+        (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
+}
+
+private class InsoleConnection(
+    private val context: Context,
+    val side: InsoleSide,
+    val expectedName: String,
+    private val scope: CoroutineScope,
+    private val events: Channel<BleEvent>,
+    private val requestScan: () -> Unit,
+) {
+    private val serviceUuid = UUID.fromString(BleProtocol.SERVICE_UUID)
+    private val dataUuid = UUID.fromString(BleProtocol.DATA_UUID)
+    private val controlUuid = UUID.fromString(BleProtocol.CONTROL_UUID)
+    private val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    private var gatt: BluetoothGatt? = null
+    private var status = ConnectionStatus.DISCONNECTED
+    private var deviceId: String? = null
+    private var dataCharacteristic: BluetoothGattCharacteristic? = null
+    private var controlCharacteristic: BluetoothGattCharacteristic? = null
+    private val descriptors = ArrayDeque<BluetoothGattDescriptor>()
+    private val requestIds = AtomicInteger()
+    private val pendingSync = ConcurrentHashMap<Int, Long>()
+    private var syncJob: Job? = null
+    private var staleJob: Job? = null
+    @Volatile private var lastNotificationNs = 0L
+    val isBusyOrConnected get() = status in setOf(ConnectionStatus.CONNECTING, ConnectionStatus.DISCOVERING, ConnectionStatus.CONNECTED)
+
+    @SuppressLint("MissingPermission")
+    fun connect(device: android.bluetooth.BluetoothDevice) {
+        if (isBusyOrConnected) return
+        deviceId = device.address
+        update(ConnectionStatus.CONNECTING)
+        gatt = device.connectGatt(context, false, callback, android.bluetooth.BluetoothDevice.TRANSPORT_LE)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun close() {
+        syncJob?.cancel()
+        staleJob?.cancel()
+        syncJob = null
+        pendingSync.clear()
+        runCatching { gatt?.disconnect() }
+        runCatching { gatt?.close() }
+        gatt = null
+        status = ConnectionStatus.DISCONNECTED
+    }
+
+    private val callback = object : BluetoothGattCallback() {
+        @SuppressLint("MissingPermission")
+        override fun onConnectionStateChange(currentGatt: BluetoothGatt, statusCode: Int, newState: Int) {
+            if (statusCode == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
+                gatt = currentGatt
+                update(ConnectionStatus.DISCOVERING)
+                if (!currentGatt.requestMtu(BleProtocol.MIN_MTU)) currentGatt.discoverServices()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || statusCode != BluetoothGatt.GATT_SUCCESS) {
+                syncJob?.cancel()
+                staleJob?.cancel()
+                pendingSync.clear()
+                currentGatt.close()
+                if (gatt === currentGatt) gatt = null
+                update(ConnectionStatus.DISCONNECTED, "Disconnected ($statusCode)")
+                scope.launch { delay(1_500); requestScan() }
+            }
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun onMtuChanged(currentGatt: BluetoothGatt, mtu: Int, statusCode: Int) {
+            if (statusCode != BluetoothGatt.GATT_SUCCESS || mtu < 33) {
+                update(ConnectionStatus.DISCONNECTED, "BLE MTU $mtu is too small")
+                currentGatt.disconnect()
+                return
+            }
+            currentGatt.discoverServices()
+        }
+
+        override fun onServicesDiscovered(currentGatt: BluetoothGatt, statusCode: Int) {
+            if (statusCode != BluetoothGatt.GATT_SUCCESS || !configureNotifications(currentGatt)) {
+                update(ConnectionStatus.DISCONNECTED, "Required BLE service not found")
+                runCatching { currentGatt.disconnect() }
+            }
+        }
+
+        override fun onDescriptorWrite(currentGatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, statusCode: Int) {
+            if (statusCode != BluetoothGatt.GATT_SUCCESS) {
+                update(ConnectionStatus.DISCONNECTED, "Notification setup failed")
+                runCatching { currentGatt.disconnect() }
+                return
+            }
+            writeNextDescriptor(currentGatt)
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicChanged(currentGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            handleNotification(characteristic.uuid, characteristic.value ?: return)
+        }
+
+        override fun onCharacteristicChanged(currentGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            handleNotification(characteristic.uuid, value)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun configureNotifications(currentGatt: BluetoothGatt): Boolean {
+        val service: BluetoothGattService = currentGatt.getService(serviceUuid) ?: return false
+        dataCharacteristic = service.getCharacteristic(dataUuid) ?: return false
+        controlCharacteristic = service.getCharacteristic(controlUuid) ?: return false
+        descriptors.clear()
+        listOf(dataCharacteristic, controlCharacteristic).forEach { characteristic ->
+            val value = characteristic ?: return false
+            if (!currentGatt.setCharacteristicNotification(value, true)) return false
+            descriptors += value.getDescriptor(cccdUuid) ?: return false
+        }
+        writeNextDescriptor(currentGatt)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun writeNextDescriptor(currentGatt: BluetoothGatt) {
+        val descriptor = descriptors.removeFirstOrNull()
+        if (descriptor == null) {
+            update(ConnectionStatus.CONNECTED)
+            lastNotificationNs = SystemClock.elapsedRealtimeNanos()
+            startClockSync()
+            startStaleWatchdog()
+            return
+        }
+        val started = if (Build.VERSION.SDK_INT >= 33) {
+            currentGatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            currentGatt.writeDescriptor(descriptor)
+        }
+        if (!started) {
+            update(ConnectionStatus.DISCONNECTED, "Could not subscribe to BLE notifications")
+            currentGatt.disconnect()
+        }
+    }
+
+    private fun handleNotification(uuid: UUID, value: ByteArray) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        when (uuid) {
+            dataUuid -> BleProtocol.decodeSensorPacket(deviceId ?: expectedName, value, now)
+                ?.takeIf { it.side == side }
+                ?.let { lastNotificationNs = now; events.trySend(BleEvent.Packet(it)) }
+            controlUuid -> BleProtocol.decodeSyncResponse(value)?.let { (requestId, deviceUs) ->
+                val sent = pendingSync.remove(requestId) ?: return
+                events.trySend(BleEvent.ClockAnchor(side, deviceUs, sent + (now - sent) / 2, now - sent))
+            }
+        }
+    }
+
+    private fun startClockSync() {
+        syncJob?.cancel()
+        syncJob = scope.launch {
+            while (isActive && status == ConnectionStatus.CONNECTED) {
+                sendSyncRequest()
+                delay(2_000)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startStaleWatchdog() {
+        staleJob?.cancel()
+        staleJob = scope.launch {
+            while (isActive && status == ConnectionStatus.CONNECTED) {
+                delay(1_000)
+                if (SystemClock.elapsedRealtimeNanos() - lastNotificationNs > 2_000_000_000L) {
+                    update(ConnectionStatus.STALE, "No BLE notifications")
+                    gatt?.disconnect()
+                    break
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendSyncRequest() {
+        val currentGatt = gatt ?: return
+        val characteristic = controlCharacteristic ?: return
+        val id = requestIds.getAndIncrement() and 0xffff
+        val value = BleProtocol.syncRequest(id)
+        val sent = SystemClock.elapsedRealtimeNanos()
+        pendingSync[id] = sent
+        val started = if (Build.VERSION.SDK_INT >= 33) {
+            currentGatt.writeCharacteristic(characteristic, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            characteristic.value = value
+            characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            @Suppress("DEPRECATION")
+            currentGatt.writeCharacteristic(characteristic)
+        }
+        if (!started) pendingSync.remove(id)
+        if (!started) pendingSync.remove(id)
+        pendingSync.entries.removeIf { sent - it.value > 10_000_000_000L }
+    }
+
+    private fun update(newStatus: ConnectionStatus, message: String? = null) {
+        status = newStatus
+        events.trySend(BleEvent.State(side, deviceId, newStatus, message))
+    }
+}

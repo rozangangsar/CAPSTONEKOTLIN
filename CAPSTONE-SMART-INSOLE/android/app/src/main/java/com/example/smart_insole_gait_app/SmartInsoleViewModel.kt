@@ -8,40 +8,44 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 enum class AppTab(val title: String, val label: String) {
     HOME("Live Home", "Home"),
     CALIBRATION("Calibration", "Calibrate"),
-    DASHBOARD("Dashboard", "Dashboard"),
-    SESSION("Session", "Session"),
+    DASHBOARD("Research Status", "Status"),
+    SESSION("Dataset Recording", "Record"),
 }
 
-data class LiveStreamState(val isConnecting: Boolean = true, val data: GaitData? = null, val error: String? = null)
 data class CalibrationState(
     val isCalibrating: Boolean = false,
     val baseline: Map<String, Double> = emptyMap(),
     val updatedAt: Instant? = null,
     val error: String? = null,
 )
+
 data class SessionRecorderState(
-    val patientName: String = "",
+    val subjectId: String = "",
+    val sessionId: String = "",
+    val label: String = "NORMAL",
+    val notes: String = "",
     val isRecording: Boolean = false,
     val isSaving: Boolean = false,
     val startedAt: Instant? = null,
     val elapsed: Duration = Duration.ZERO,
-    val sampleCount: Int = 0,
-    val latestData: GaitData? = null,
+    val sampleCount: Long = 0,
+    val outputPath: String? = null,
     val error: String? = null,
 )
+
 data class SmartInsoleUiState(
     val selectedTab: AppTab = AppTab.HOME,
-    val liveStream: LiveStreamState = LiveStreamState(),
+    val pipeline: PipelineSnapshot = PipelineSnapshot(),
     val calibration: CalibrationState = CalibrationState(),
     val session: SessionRecorderState = SessionRecorderState(),
     val sessions: List<SessionRecord> = emptyList(),
@@ -49,7 +53,8 @@ data class SmartInsoleUiState(
 
 class SmartInsoleViewModel(application: Application) : AndroidViewModel(application) {
     private val cache = LocalCacheStore(application)
-    private val stream = GaitStreamRepository()
+    private val repository = LiveSensorRepository(application, viewModelScope)
+    private val recorder = DatasetRecorder(application)
     private val mutableState = MutableStateFlow(SmartInsoleUiState())
     val state: StateFlow<SmartInsoleUiState> = mutableState.asStateFlow()
     private var ticker: Job? = null
@@ -58,27 +63,34 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     init {
         viewModelScope.launch {
             val baseline = cache.loadBaseline()
-            val updatedAt = cache.loadBaselineUpdatedAt()
-            val sessions = cache.loadSessions()
-            mutableState.update { it.copy(calibration = it.calibration.copy(baseline = baseline, updatedAt = updatedAt), sessions = sessions) }
+            repository.applyCalibration(baseline)
+            mutableState.update {
+                it.copy(
+                    calibration = it.calibration.copy(
+                        baseline = baseline,
+                        updatedAt = cache.loadBaselineUpdatedAt(),
+                    ),
+                    sessions = cache.loadSessions(),
+                )
+            }
         }
         viewModelScope.launch {
-            stream.connect()
-                .catch { error -> mutableState.update { it.copy(liveStream = LiveStreamState(false, it.liveStream.data, error.message)) } }
-                .collect { data ->
-                    mutableState.update { current ->
-                        val session = if (current.session.isRecording) current.session.copy(
-                            sampleCount = current.session.sampleCount + 1,
-                            latestData = data,
-                        ) else current.session.copy(latestData = data)
-                        current.copy(liveStream = LiveStreamState(false, data), session = session)
-                    }
-                }
+            repository.snapshot.collect { snapshot -> mutableState.update { it.copy(pipeline = snapshot) } }
         }
+        viewModelScope.launch {
+            repository.frames.collect { frame ->
+                val current = state.value
+                if (current.session.isRecording) recorder.append(frame)
+            }
+        }
+        repository.start()
     }
 
     fun selectTab(tab: AppTab) = mutableState.update { it.copy(selectedTab = tab) }
-    fun setPatientName(value: String) = mutableState.update { it.copy(session = it.session.copy(patientName = value, error = null)) }
+    fun setSubjectId(value: String) = updateSession { copy(subjectId = value, error = null) }
+    fun setSessionId(value: String) = updateSession { copy(sessionId = value, error = null) }
+    fun setLabel(value: String) = updateSession { copy(label = value, error = null) }
+    fun setNotes(value: String) = updateSession { copy(notes = value, error = null) }
 
     fun startCalibration() {
         if (state.value.calibration.isCalibrating) return
@@ -87,8 +99,11 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
             mutableState.update { it.copy(calibration = it.calibration.copy(isCalibrating = true, error = null)) }
             runCatching {
                 delay(3_000)
-                val baseline = extractBaseline(state.value.liveStream.data)
+                if (state.value.pipeline.latestFrame == null) error("Connect both insoles before calibration")
+                val baseline = repository.calibrationBaseline()
+                if (baseline.size < 8) error("Need live samples from both insoles")
                 cache.saveBaseline(baseline)
+                repository.applyCalibration(baseline)
                 baseline
             }.onSuccess { baseline ->
                 mutableState.update { it.copy(calibration = CalibrationState(false, baseline, Instant.now())) }
@@ -104,48 +119,78 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun startRecording() {
-        val name = state.value.session.patientName.trim().ifBlank { "Unknown Patient" }
-        val start = Instant.now()
+        val session = state.value.session
+        if (session.subjectId.isBlank()) return updateSession { copy(error = "Subject ID is required") }
+        if (state.value.pipeline.syncQuality == SyncQuality.LOST) return updateSession { copy(error = "Both synchronized insoles are required") }
+        val sessionId = session.sessionId.trim().ifBlank { "session-${UUID.randomUUID().toString().take(8)}" }
+        viewModelScope.launch {
+            runCatching { recorder.start(RecordingMetadata(session.subjectId.trim(), sessionId, session.label, session.notes.trim())) }
+                .onSuccess { folder ->
+                    val start = Instant.now()
+                    mutableState.update {
+                        it.copy(session = session.copy(sessionId = sessionId, isRecording = true, startedAt = start, elapsed = Duration.ZERO, sampleCount = 0, outputPath = folder.absolutePath, error = null))
+                    }
+                    startTicker()
+                }
+                .onFailure { error -> updateSession { copy(error = error.message) } }
+        }
+    }
+
+    private fun stopRecording() {
+        val snapshot = state.value
         ticker?.cancel()
-        mutableState.update { it.copy(session = it.session.copy(patientName = name, isRecording = true, startedAt = start, elapsed = Duration.ZERO, sampleCount = 0, error = null)) }
+        viewModelScope.launch {
+            updateSession { copy(isRecording = false, isSaving = true) }
+            runCatching {
+                val folder = recorder.stop()
+                val frame = snapshot.pipeline.latestFrame
+                val record = SessionRecord(
+                    id = snapshot.session.sessionId,
+                    patientName = snapshot.session.subjectId,
+                    startedAt = snapshot.session.startedAt ?: Instant.now(),
+                    endedAt = Instant.now(),
+                    result = "model not installed",
+                    condition = null,
+                    confidence = 0.0,
+                    sampleCount = recorder.rowCount.toInt(),
+                    features = mapOf("cadence" to (snapshot.pipeline.metrics.cadenceSpm ?: 0.0), "asymmetry" to (snapshot.pipeline.metrics.asymmetryPercent ?: 0.0)),
+                    leftAveragePressure = frame?.left?.values?.average() ?: 0.0,
+                    rightAveragePressure = frame?.right?.values?.average() ?: 0.0,
+                )
+                cache.saveSession(record)
+                folder to cache.loadSessions()
+            }.onSuccess { (folder, sessions) ->
+                mutableState.update {
+                    it.copy(
+                        session = it.session.copy(isSaving = false, startedAt = null, elapsed = Duration.ZERO, sampleCount = recorder.rowCount, outputPath = folder?.absolutePath),
+                        sessions = sessions,
+                    )
+                }
+            }.onFailure { error -> updateSession { copy(isSaving = false, error = error.message) } }
+        }
+    }
+
+    private fun startTicker() {
+        ticker?.cancel()
         ticker = viewModelScope.launch {
             while (isActive) {
                 delay(1_000)
                 mutableState.update { current ->
-                    val activeStart = current.session.startedAt ?: return@update current
-                    current.copy(session = current.session.copy(elapsed = Duration.between(activeStart, Instant.now())))
+                    val start = current.session.startedAt ?: return@update current
+                    current.copy(session = current.session.copy(elapsed = Duration.between(start, Instant.now()), sampleCount = recorder.rowCount))
                 }
             }
         }
     }
 
-    private fun stopRecording() {
-        val snapshot = state.value.session
-        val start = snapshot.startedAt ?: return
-        ticker?.cancel()
-        viewModelScope.launch {
-            mutableState.update { it.copy(session = it.session.copy(isRecording = false, isSaving = true, error = null)) }
-            runCatching {
-                cache.saveSession(SessionRecord.fromLiveData(snapshot.patientName, start, Instant.now(), snapshot.sampleCount, snapshot.latestData))
-                cache.loadSessions()
-            }.onSuccess { sessions ->
-                mutableState.update { it.copy(session = it.session.copy(isSaving = false, startedAt = null, elapsed = Duration.ZERO), sessions = sessions) }
-            }.onFailure { error ->
-                mutableState.update { it.copy(session = it.session.copy(isSaving = false, error = error.message)) }
-            }
-        }
-    }
-
-    private fun extractBaseline(data: GaitData?) = if (data == null) {
-        (1..16).flatMap { listOf("left_p$it" to 0.0, "right_p$it" to 0.0) }.toMap()
-    } else {
-        data.left.sensors.mapKeys { "left_${it.key}" } + data.right.sensors.mapKeys { "right_${it.key}" }
+    private fun updateSession(block: SessionRecorderState.() -> SessionRecorderState) {
+        mutableState.update { it.copy(session = it.session.block()) }
     }
 
     override fun onCleared() {
         ticker?.cancel()
         calibrationJob?.cancel()
-        stream.dispose()
+        repository.stop()
         super.onCleared()
     }
 }

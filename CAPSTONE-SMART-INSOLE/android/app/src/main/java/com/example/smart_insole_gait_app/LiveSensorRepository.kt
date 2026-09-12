@@ -1,0 +1,169 @@
+package com.example.smart_insole_gait_app
+
+import android.content.Context
+import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+class LiveSensorRepository(context: Context, private val scope: CoroutineScope) {
+    private val config = SyncConfig()
+    private val synchronizer = DualInsoleSynchronizer(config)
+    private val ble = DualBleManager(context, scope)
+    private val leftGaitProcessor = SideGaitProcessor(InsoleSide.LEFT, SensorThresholdProfile.defaults(4))
+    private val rightGaitProcessor = SideGaitProcessor(InsoleSide.RIGHT, SensorThresholdProfile.defaults(4))
+    private val metricsAccumulator = GaitMetricsAccumulator()
+    private val classifier: GaitClassifier = ModelNotInstalledClassifier()
+    private val mlInputBuffer = ArrayDeque<SynchronizedFrame>()
+    private val mutableSnapshot = MutableStateFlow(PipelineSnapshot())
+    private val mutableFrames = MutableSharedFlow<ProcessedSynchronizedFrame>(extraBufferCapacity = 512)
+    val snapshot: StateFlow<PipelineSnapshot> = mutableSnapshot.asStateFlow()
+    val frames: SharedFlow<ProcessedSynchronizedFrame> = mutableFrames.asSharedFlow()
+    private var processingJob: Job? = null
+    private var uiJob: Job? = null
+    private var leftDevice = DeviceRuntimeState(InsoleSide.LEFT)
+    private var rightDevice = DeviceRuntimeState(InsoleSide.RIGHT)
+    private var leftGait = GaitSideState()
+    private var rightGait = GaitSideState()
+    private var metrics = GaitMetrics()
+    private var latestFrame: SynchronizedFrame? = null
+    private var lastLeftPacketNs: Long? = null
+    private var lastRightPacketNs: Long? = null
+    private val recentLeft = ArrayDeque<List<Int>>()
+    private val recentRight = ArrayDeque<List<Int>>()
+
+    fun start() {
+        if (processingJob?.isActive == true) return
+        processingJob = scope.launch {
+            ble.events.collect { event ->
+                when (event) {
+                    is BleEvent.Packet -> processPacket(event.value)
+                    is BleEvent.ClockAnchor -> synchronizer.addActiveClockAnchor(event.side, event.deviceUs, event.midpointAndroidNs, event.rttNs)
+                    is BleEvent.State -> updateConnection(event)
+                }
+            }
+        }
+        uiJob = scope.launch {
+            while (isActive) {
+                publishSnapshot()
+                delay(100)
+            }
+        }
+        ble.start()
+    }
+
+    fun stop() {
+        processingJob?.cancel()
+        uiJob?.cancel()
+        ble.stop()
+    }
+
+    fun calibrationBaseline(): Map<String, Double> = buildMap {
+        averages(recentLeft).forEachIndexed { index, value -> put("left_fsr${index + 1}", value) }
+        averages(recentRight).forEachIndexed { index, value -> put("right_fsr${index + 1}", value) }
+    }
+
+    fun applyCalibration(baseline: Map<String, Double>) {
+        fun profile(prefix: String): SensorThresholdProfile {
+            val activation = (1..4).map { index -> maxOf(80.0, (baseline["${prefix}_fsr$index"] ?: 0.0) * 0.20) }
+            return SensorThresholdProfile(activation, activation.map { it * 0.70 })
+        }
+        leftGaitProcessor.updateThresholdProfile(profile("left"))
+        rightGaitProcessor.updateThresholdProfile(profile("right"))
+    }
+
+    private fun averages(samples: ArrayDeque<List<Int>>): List<Double> {
+        val count = samples.firstOrNull()?.size ?: return emptyList()
+        return List(count) { index -> samples.map { it[index].toDouble() }.average() }
+    }
+
+    private fun processPacket(packet: RawSensorPacket) {
+        val recent = if (packet.side == InsoleSide.LEFT) recentLeft else recentRight
+        recent.addLast(packet.sensorValues)
+        while (recent.size > 300) recent.removeFirst()
+        val frames = synchronizer.accept(packet)
+        val stats = synchronizer.statistics(packet.side)
+        if (packet.side == InsoleSide.LEFT) {
+            lastLeftPacketNs = packet.androidReceiveTimestampNs
+            leftDevice = leftDevice.copy(deviceId = packet.deviceId, status = ConnectionStatus.CONNECTED, statistics = stats, lastPacketAgeMs = 0)
+        } else {
+            lastRightPacketNs = packet.androidReceiveTimestampNs
+            rightDevice = rightDevice.copy(deviceId = packet.deviceId, status = ConnectionStatus.CONNECTED, statistics = stats, lastPacketAgeMs = 0)
+        }
+
+        frames.forEach { frame ->
+            latestFrame = frame
+            var leftEvent: GaitEvent? = null
+            var rightEvent: GaitEvent? = null
+            if (frame.leftValid && frame.left != null) {
+                val result = leftGaitProcessor.process(frame.timestampNs, frame.left.values)
+                leftEvent = result.event
+                leftGait = leftGait.copy(contactState = result.state, lastEvent = result.event ?: leftGait.lastEvent, cycleCount = leftGait.cycleCount + if (result.completedCycle != null) 1 else 0)
+                metrics = metricsAccumulator.accept(InsoleSide.LEFT, frame.timestampNs, result.event, result.completedCycle)
+            }
+            if (frame.rightValid && frame.right != null) {
+                val result = rightGaitProcessor.process(frame.timestampNs, frame.right.values)
+                rightEvent = result.event
+                rightGait = rightGait.copy(contactState = result.state, lastEvent = result.event ?: rightGait.lastEvent, cycleCount = rightGait.cycleCount + if (result.completedCycle != null) 1 else 0)
+                metrics = metricsAccumulator.accept(InsoleSide.RIGHT, frame.timestampNs, result.event, result.completedCycle)
+            }
+            if (frame.valid) {
+                mlInputBuffer.addLast(frame)
+                while (mlInputBuffer.size > 500) mlInputBuffer.removeFirst()
+            }
+            mutableFrames.tryEmit(ProcessedSynchronizedFrame(
+                frame, leftGait.contactState, rightGait.contactState,
+                leftEvent, rightEvent, leftGait.cycleCount, rightGait.cycleCount,
+            ))
+        }
+    }
+
+    private fun updateConnection(event: BleEvent.State) {
+        val current = if (event.side == InsoleSide.LEFT) leftDevice else rightDevice
+        val updated = current.copy(deviceId = event.deviceId ?: current.deviceId, status = event.status)
+        if (event.side == InsoleSide.LEFT) leftDevice = updated else rightDevice = updated
+    }
+
+    private fun publishSnapshot() {
+        val now = SystemClock.elapsedRealtimeNanos()
+        leftDevice = withPacketAge(leftDevice, lastLeftPacketNs, now)
+        rightDevice = withPacketAge(rightDevice, lastRightPacketNs, now)
+        val quality = synchronizer.quality(now)
+        val message = when {
+            leftDevice.status != ConnectionStatus.CONNECTED || rightDevice.status != ConnectionStatus.CONNECTED -> "NO LIVE SENSOR DATA"
+            quality == SyncQuality.SYNCING -> "Synchronizing device clocks"
+            quality == SyncQuality.LOST -> "Synchronization lost"
+            quality == SyncQuality.DEGRADED -> "Live data, synchronization degraded"
+            else -> "Live bilateral sensor data"
+        }
+        mutableSnapshot.value = PipelineSnapshot(
+            leftDevice = leftDevice,
+            rightDevice = rightDevice,
+            syncQuality = quality,
+            syncErrorMs = latestFrame?.synchronizationErrorMs,
+            leftGait = leftGait,
+            rightGait = rightGait,
+            metrics = metrics,
+            modelStatus = classifier.status,
+            prediction = Prediction(),
+            latestFrame = latestFrame,
+            message = message,
+        )
+    }
+
+    private fun withPacketAge(device: DeviceRuntimeState, lastPacketNs: Long?, nowNs: Long): DeviceRuntimeState {
+        if (lastPacketNs == null) return device
+        val ageMs = (nowNs - lastPacketNs) / 1_000_000
+        val currentStatus = if (ageMs > config.staleAfterNs / 1_000_000 && device.status == ConnectionStatus.CONNECTED) ConnectionStatus.STALE else device.status
+        return device.copy(status = currentStatus, lastPacketAgeMs = ageMs)
+    }
+}
