@@ -4,33 +4,46 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 class DeviceClockModel(private val config: SyncConfig = SyncConfig()) {
-    private data class Anchor(val deviceUs: Double, val androidNs: Double, val weight: Double)
-    private val anchors = ArrayDeque<Anchor>()
+    private data class Anchor(val deviceUs: Double, val androidNs: Double, val weight: Double, val rttNs: Long)
+    private val passiveAnchors = ArrayDeque<Anchor>()
+    private val activeAnchors = ArrayDeque<Anchor>()
     private var slope = 1000.0
     private var intercept = 0.0
     var residualMs: Double = Double.POSITIVE_INFINITY
         private set
     val driftPpm get() = (slope / 1000.0 - 1.0) * 1_000_000.0
-    val stable get() = anchors.size >= config.minClockSamples && residualMs <= config.degradedResidualMs
+    val activeAnchorCount get() = activeAnchors.size
+    val stable get() = (activeAnchors.size >= 4 || passiveAnchors.size >= config.minClockSamples) && residualMs <= config.degradedResidualMs
 
     fun reset() {
-        anchors.clear()
+        passiveAnchors.clear()
+        activeAnchors.clear()
         slope = 1000.0
         intercept = 0.0
         residualMs = Double.POSITIVE_INFINITY
     }
 
     fun add(deviceTimestampUs: Long, androidTimestampNs: Long, weight: Double = 1.0) {
-        anchors.addLast(Anchor(deviceTimestampUs.toDouble(), androidTimestampNs.toDouble(), weight))
-        while (anchors.size > 256) anchors.removeFirst()
+        passiveAnchors.addLast(Anchor(deviceTimestampUs.toDouble(), androidTimestampNs.toDouble(), weight, Long.MAX_VALUE))
+        while (passiveAnchors.size > 3000) passiveAnchors.removeFirst()
+        fit()
+    }
+
+    fun addActive(deviceTimestampUs: Long, androidTimestampNs: Long, rttNs: Long) {
+        val rttMs = (rttNs / 1_000_000.0).coerceAtLeast(0.5)
+        activeAnchors.addLast(Anchor(deviceTimestampUs.toDouble(), androidTimestampNs.toDouble(), 1.0 / rttMs, rttNs))
+        while (activeAnchors.size > 64) activeAnchors.removeFirst()
         fit()
     }
 
     fun map(deviceTimestampUs: Long): Long = (slope * deviceTimestampUs + intercept).toLong()
 
     private fun fit() {
-        if (anchors.size < 2) return
-        var selected = anchors.toList()
+        val source: Collection<Anchor> = if (activeAnchors.size >= 4) {
+            activeAnchors.sortedBy { it.rttNs }.take(maxOf(4, activeAnchors.size / 2))
+        } else passiveAnchors
+        if (source.size < 2) return
+        var selected = source.toList()
         repeat(2) {
             val model = regression(selected) ?: return
             slope = model.first
@@ -38,7 +51,7 @@ class DeviceClockModel(private val config: SyncConfig = SyncConfig()) {
             val residuals = selected.map { abs(it.androidNs - (slope * it.deviceUs + intercept)) }
             val median = residuals.sorted()[residuals.size / 2]
             val limit = maxOf(500_000.0, median * 3.0)
-            selected = anchors.filter { abs(it.androidNs - (slope * it.deviceUs + intercept)) <= limit }
+            selected = source.filter { abs(it.androidNs - (slope * it.deviceUs + intercept)) <= limit }
             if (selected.size < 2) return
         }
         val squared = selected.sumOf {
@@ -56,7 +69,7 @@ class DeviceClockModel(private val config: SyncConfig = SyncConfig()) {
         val xx = values.sumOf { (it.deviceUs - meanX) * (it.deviceUs - meanX) * it.weight }
         if (xx == 0.0) return null
         val xy = values.sumOf { (it.deviceUs - meanX) * (it.androidNs - meanY) * it.weight }
-        val fittedSlope = xy / xx
+        val fittedSlope = (xy / xx).coerceIn(999.0, 1001.0)
         return fittedSlope to meanY - fittedSlope * meanX
     }
 }
@@ -158,16 +171,8 @@ class DualInsoleSynchronizer(private val config: SyncConfig = SyncConfig()) {
     private var nextTimelineNs: Long? = null
     private var lastLeftReceiveNs: Long? = null
     private var lastRightReceiveNs: Long? = null
-    private var bestLeftRttNs = Long.MAX_VALUE
-    private var bestRightRttNs = Long.MAX_VALUE
-
     fun addActiveClockAnchor(side: InsoleSide, deviceUs: Long, midpointAndroidNs: Long, rttNs: Long = 0) {
-        val best = if (side == InsoleSide.LEFT) bestLeftRttNs else bestRightRttNs
-        if (rttNs > 0 && best != Long.MAX_VALUE && rttNs > best + best / 2) return
-        if (rttNs > 0) {
-            if (side == InsoleSide.LEFT) bestLeftRttNs = minOf(best, rttNs) else bestRightRttNs = minOf(best, rttNs)
-        }
-        clock(side).add(deviceUs, midpointAndroidNs, weight = 20.0)
+        clock(side).addActive(deviceUs, midpointAndroidNs, rttNs)
     }
 
     fun accept(packet: RawSensorPacket): List<SynchronizedFrame> {

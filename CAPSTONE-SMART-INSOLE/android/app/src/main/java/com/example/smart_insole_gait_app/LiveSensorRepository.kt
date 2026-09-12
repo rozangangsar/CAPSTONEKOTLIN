@@ -2,6 +2,7 @@ package com.example.smart_insole_gait_app
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private var lastRightPacketNs: Long? = null
     private val recentLeft = ArrayDeque<List<Int>>()
     private val recentRight = ArrayDeque<List<Int>>()
+    private var uiTicks = 0
 
     fun start() {
         if (processingJob?.isActive == true) return
@@ -158,6 +160,13 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             latestFrame = latestFrame,
             message = message,
         )
+        if (++uiTicks % 10 == 0) {
+            Log.i("SmartInsolePipeline", "quality=$quality left=${leftDevice.status} right=${rightDevice.status} " +
+                "leftHz=${leftDevice.statistics.effectiveSampleRateHz} rightHz=${rightDevice.statistics.effectiveSampleRateHz} " +
+                "leftResidual=${leftDevice.statistics.syncResidualMs} rightResidual=${rightDevice.statistics.syncResidualMs} " +
+                "leftDrift=${leftDevice.statistics.clockDriftPpm} rightDrift=${rightDevice.statistics.clockDriftPpm} " +
+                "active=${synchronizer.leftClock.activeAnchorCount}/${synchronizer.rightClock.activeAnchorCount} frame=${latestFrame != null}")
+        }
     }
 
     private fun withPacketAge(device: DeviceRuntimeState, lastPacketNs: Long?, nowNs: Long): DeviceRuntimeState {
