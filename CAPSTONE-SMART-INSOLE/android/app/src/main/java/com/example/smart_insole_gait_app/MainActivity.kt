@@ -87,6 +87,7 @@ fun SmartInsoleApp(vm: SmartInsoleViewModel = viewModel()) {
             }
         }
     }
+    if (state.showAnalysisResult) AnalysisResultDialog(state.pipeline, vm::dismissAnalysisResult)
 }
 
 @Composable
@@ -96,7 +97,7 @@ private fun HomeScreen(pipeline: PipelineSnapshot, onToggleAnalysis: () -> Unit)
         item {
             AppCard {
                 Text("Activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(pipeline.activityState.name, color = when (pipeline.activityState) { ActivityState.WALKING -> Success; ActivityState.UNKNOWN -> Danger; else -> Warning }, fontWeight = FontWeight.Bold)
+                Text(pipeline.activityState.label(), color = when (pipeline.activityState) { ActivityState.WALKING -> Success; ActivityState.UNKNOWN -> Danger; else -> Warning }, fontWeight = FontWeight.Bold)
                 Text(when (pipeline.activityState) {
                     ActivityState.IDLE -> "Press Start analysis when ready."
                     ActivityState.WAITING_FOR_WALKING -> "Stand naturally, then begin walking."
@@ -148,19 +149,19 @@ private fun CalibrationScreen(state: CalibrationState, pipeline: PipelineSnapsho
 @Composable
 private fun ResearchStatusScreen(pipeline: PipelineSnapshot) {
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { AppCard { Text("Synchronization", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); StatusRow("Quality", pipeline.syncQuality.name); StatusRow("Frame error", pipeline.syncErrorMs?.let { format(it, 3) + " ms" } ?: "—"); StatusRow("Processing / UI", "100 Hz / 10 Hz") } }
+        item { AppCard { Text("Synchronization", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); StatusRow("Quality", pipeline.syncQuality.label()); StatusRow("Frame error", pipeline.syncErrorMs?.let { format(it, 3) + " ms" } ?: "—"); StatusRow("Processing / UI", "100 Hz / 10 Hz") } }
         item { DeviceDiagnostics("LEFT", pipeline.leftDevice) }
         item { DeviceDiagnostics("RIGHT", pipeline.rightDevice) }
         item {
             AppCard {
                 Text("Gait extraction", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                StatusRow("Left", pipeline.leftGait.contactState.name + " · " + (pipeline.leftGait.lastEvent?.name ?: "no event"))
-                StatusRow("Right", pipeline.rightGait.contactState.name + " · " + (pipeline.rightGait.lastEvent?.name ?: "no event"))
+                StatusRow("Left", pipeline.leftGait.contactState.label() + " · " + (pipeline.leftGait.lastEvent?.label() ?: "No event"))
+                StatusRow("Right", pipeline.rightGait.contactState.label() + " · " + (pipeline.rightGait.lastEvent?.label() ?: "No event"))
                 StatusRow("Cycles", "L " + pipeline.leftGait.cycleCount + " · R " + pipeline.rightGait.cycleCount)
                 StatusRow("Cadence", pipeline.metrics.cadenceSpm?.let { format(it, 1) + " spm" } ?: "—")
                 StatusRow("Asymmetry", pipeline.metrics.asymmetryPercent?.let { format(it, 1) + "%" } ?: "—")
-                StatusRow("ML status", pipeline.modelStatus.name)
-                StatusRow("Activity", pipeline.activityState.name)
+                StatusRow("ML status", pipeline.modelStatus.label())
+                StatusRow("Activity", pipeline.activityState.label())
                 StatusRow("ML windows", pipeline.mlWindowCount.toString())
                 StatusRow("Prediction", pipeline.prediction.label ?: "—")
                 StatusRow("Inference", pipeline.prediction.inferenceLatencyMs?.let { format(it, 2) + " ms" } ?: "—")
@@ -180,7 +181,7 @@ private fun RecordingScreen(state: SessionRecorderState, pipeline: PipelineSnaps
             AppCard {
                 Text(if (state.isRecording) "Recording synchronized frames" else "Ready to record", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(formatElapsed(state.elapsed), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                Text(state.sampleCount.toString() + " frames · " + pipeline.syncQuality.name)
+                Text(state.sampleCount.toString() + " frames · " + pipeline.syncQuality.label())
                 Button(vm::toggleRecording, enabled = !state.isSaving && (state.isRecording || pipeline.syncQuality != SyncQuality.LOST), modifier = Modifier.fillMaxWidth()) { Text(if (state.isSaving) "Saving…" else if (state.isRecording) "Stop and save" else "Start recording") }
                 state.error?.let { Text(it, color = Danger) }
                 state.outputPath?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
@@ -194,14 +195,14 @@ private fun StatusBanner(message: String, quality: SyncQuality) {
     val color = when (quality) { SyncQuality.GOOD -> Success; SyncQuality.DEGRADED, SyncQuality.SYNCING -> Warning; SyncQuality.LOST -> Danger }
     Row(Modifier.fillMaxWidth().background(color, RoundedCornerShape(18.dp)).padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.size(10.dp).background(Color.White, CircleShape))
-        Column { Text(message, color = Color.White, fontWeight = FontWeight.Bold); Text("Sync " + quality.name, color = Color.White, style = MaterialTheme.typography.bodySmall) }
+        Column { Text(message, color = Color.White, fontWeight = FontWeight.Bold); Text("Sync " + quality.label(), color = Color.White, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
 @Composable
 private fun DeviceCard(label: String, device: DeviceRuntimeState, modifier: Modifier) = AppCard(modifier) {
     Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-    Text(device.status.name, color = if (device.status == ConnectionStatus.CONNECTED) Success else Danger, fontWeight = FontWeight.Bold)
+    Text(device.status.label(), color = if (device.status == ConnectionStatus.CONNECTED) Success else Danger, fontWeight = FontWeight.Bold)
     Text(device.deviceId ?: "Searching…", style = MaterialTheme.typography.bodySmall)
     Text(format(device.statistics.effectiveSampleRateHz, 1) + " Hz · loss " + format(device.statistics.packetLossPercent, 2) + "%", style = MaterialTheme.typography.bodySmall)
 }
@@ -210,13 +211,13 @@ private fun DeviceCard(label: String, device: DeviceRuntimeState, modifier: Modi
 private fun FootCard(label: String, values: List<Double>, gait: GaitSideState, modifier: Modifier) = AppCard(modifier) {
     Text(label, fontWeight = FontWeight.Bold)
     if (values.isEmpty()) Text("NO LIVE SENSOR DATA", color = Danger) else values.forEachIndexed { index, value -> StatusRow("FSR " + (index + 1), format(value, 0)) }
-    Text(gait.contactState.name + " · " + (gait.lastEvent?.name ?: "no event"), style = MaterialTheme.typography.bodySmall)
+    Text(gait.contactState.label() + " · " + (gait.lastEvent?.label() ?: "No event"), style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 private fun DeviceDiagnostics(label: String, device: DeviceRuntimeState) = AppCard {
     Text("BLE " + label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-    StatusRow("Connection", device.status.name); StatusRow("Device", device.deviceId ?: "—")
+    StatusRow("Connection", device.status.label()); StatusRow("Device", device.deviceId ?: "—")
     StatusRow("Received", device.statistics.receivedPackets.toString())
     StatusRow("Lost / duplicate", device.statistics.lostPackets.toString() + " / " + device.statistics.duplicatePackets)
     StatusRow("Rate", format(device.statistics.effectiveSampleRateHz, 1) + " Hz")
@@ -226,8 +227,40 @@ private fun DeviceDiagnostics(label: String, device: DeviceRuntimeState) = AppCa
 }
 
 @Composable private fun StatusRow(label: String, value: String) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label, color = Color.Gray); Text(value, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End) }
+
+@Composable
+private fun AnalysisResultDialog(pipeline: PipelineSnapshot, onDismiss: () -> Unit) {
+    val prediction = pipeline.prediction
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Analysis result", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (prediction.label == null) {
+                    Text("Not enough walking data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Walk a little longer, then finish the analysis again.")
+                } else {
+                    Text(prediction.label, color = if (prediction.label == "NORMAL") Success else Danger, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black)
+                    StatusRow("Confidence", prediction.confidence?.let { format(it * 100, 1) + "%" } ?: "—")
+                    StatusRow("Walking windows", pipeline.mlWindowCount.toString())
+                    StatusRow("Inference time", prediction.inferenceLatencyMs?.let { format(it, 2) + " ms" } ?: "—")
+                    StatusRow("Synchronization", pipeline.syncQuality.label())
+                    StatusRow("Result status", if (pipeline.predictionFinal) "Final" else "Provisional")
+                }
+                if (pipeline.modelStatus == ModelStatus.TEST_MODEL) {
+                    Text("Test model: this result verifies the application flow and is not a medical conclusion.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
 @Composable private fun MetricCard(label: String, value: String, modifier: Modifier = Modifier) = Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(label, style = MaterialTheme.typography.bodySmall, color = Color.Gray); Text(value, fontWeight = FontWeight.Bold) } }
 @Composable private fun AppCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = Card(modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(24.dp)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content) }
 private fun format(value: Double, decimals: Int) = ("%1." + decimals + "f").format(Locale.ROOT, value)
 private fun formatElapsed(value: Duration) = "%02d:%02d".format(value.toMinutes(), value.seconds % 60)
 private fun formatInstant(value: Instant) = DateTimeFormatter.ofPattern("d/M/yyyy · HH:mm").withZone(ZoneId.systemDefault()).format(value)
+private fun Enum<*>.label(): String = name.split('_').joinToString(" ") { word ->
+    if (word in setOf("HES", "FOF", "HER", "TOF", "ML", "BLE")) word else word.lowercase().replaceFirstChar(Char::uppercase)
+}

@@ -49,6 +49,7 @@ data class SmartInsoleUiState(
     val calibration: CalibrationState = CalibrationState(),
     val session: SessionRecorderState = SessionRecorderState(),
     val sessions: List<SessionRecord> = emptyList(),
+    val showAnalysisResult: Boolean = false,
 )
 
 class SmartInsoleViewModel(application: Application) : AndroidViewModel(application) {
@@ -88,8 +89,15 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
 
     fun selectTab(tab: AppTab) = mutableState.update { it.copy(selectedTab = tab) }
     fun toggleAnalysis() {
-        if (state.value.pipeline.analysisActive) repository.stopAnalysis() else repository.startAnalysis()
+        if (state.value.pipeline.analysisActive) {
+            repository.stopAnalysis()
+            mutableState.update { it.copy(showAnalysisResult = true) }
+        } else {
+            repository.startAnalysis()
+            mutableState.update { it.copy(showAnalysisResult = false) }
+        }
     }
+    fun dismissAnalysisResult() = mutableState.update { it.copy(showAnalysisResult = false) }
     fun setSubjectId(value: String) = updateSession { copy(subjectId = value, error = null) }
     fun setSessionId(value: String) = updateSession { copy(sessionId = value, error = null) }
     fun setLabel(value: String) = updateSession { copy(label = value, error = null) }
