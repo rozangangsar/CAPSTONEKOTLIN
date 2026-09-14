@@ -98,9 +98,15 @@ private fun HomeScreen(pipeline: PipelineSnapshot) {
         item {
             AppCard {
                 Text("ML inference", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(if (pipeline.modelStatus == ModelStatus.NOT_INSTALLED) "MODEL NOT INSTALLED" else pipeline.prediction.label ?: "Waiting for gait cycle")
+                Text(when (pipeline.modelStatus) {
+                    ModelStatus.NOT_INSTALLED -> "MODEL NOT INSTALLED"
+                    ModelStatus.TEST_MODEL -> "TEST MODEL · " + (pipeline.prediction.label ?: "Filling 2-second buffer")
+                    ModelStatus.ERROR -> "MODEL ERROR"
+                    ModelStatus.READY -> pipeline.prediction.label ?: "Filling 2-second buffer"
+                }, fontWeight = FontWeight.Bold)
                 pipeline.prediction.confidence?.let { Text("Confidence " + format(it * 100, 1) + "%") }
-                Text("Inference stays disabled while synchronization is LOST.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                pipeline.prediction.inferenceLatencyMs?.let { Text("Inference " + format(it, 2) + " ms") }
+                Text(if (pipeline.modelStatus == ModelStatus.TEST_MODEL) "Functional test only. Retrain with final bilateral dataset." else "Inference stays disabled while synchronization is LOST.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
         }
     }
@@ -136,6 +142,9 @@ private fun ResearchStatusScreen(pipeline: PipelineSnapshot) {
                 StatusRow("Cycles", "L " + pipeline.leftGait.cycleCount + " · R " + pipeline.rightGait.cycleCount)
                 StatusRow("Cadence", pipeline.metrics.cadenceSpm?.let { format(it, 1) + " spm" } ?: "—")
                 StatusRow("Asymmetry", pipeline.metrics.asymmetryPercent?.let { format(it, 1) + "%" } ?: "—")
+                StatusRow("ML status", pipeline.modelStatus.name)
+                StatusRow("Prediction", pipeline.prediction.label ?: "—")
+                StatusRow("Inference", pipeline.prediction.inferenceLatencyMs?.let { format(it, 2) + " ms" } ?: "—")
             }
         }
     }

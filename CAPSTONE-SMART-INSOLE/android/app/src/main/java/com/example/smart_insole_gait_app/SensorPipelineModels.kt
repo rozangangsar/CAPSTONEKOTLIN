@@ -5,7 +5,7 @@ enum class ConnectionStatus { DISCONNECTED, SCANNING, CONNECTING, DISCOVERING, C
 enum class SyncQuality { SYNCING, GOOD, DEGRADED, LOST }
 enum class ContactState { AIR, HEEL_ONLY, HEEL_MID, FOOT_FLAT, MID_FRONT, FOREFOOT_ONLY, TOE_ONLY, SWING_HEEL_BIAS }
 enum class GaitEvent { HES, FOF, HER, TOF, TOF_WITHOUT_PUSH_OFF, STANCE_SHIFT_BACK }
-enum class ModelStatus { NOT_INSTALLED, READY, ERROR }
+enum class ModelStatus { NOT_INSTALLED, TEST_MODEL, READY, ERROR }
 
 data class RawSensorPacket(
     val deviceId: String,
@@ -138,11 +138,14 @@ data class GaitModelInput(
 
 data class ModelMetadata(
     val modelVersion: String,
+    val purpose: String,
     val samplingRate: Int,
     val windowType: String,
     val inputLength: Int,
+    val stride: Int,
     val channelNames: List<String>,
     val normalizationMean: List<Float>,
     val normalizationStd: List<Float>,
     val classNames: List<String>,
+    val decisionThreshold: Float,
 )

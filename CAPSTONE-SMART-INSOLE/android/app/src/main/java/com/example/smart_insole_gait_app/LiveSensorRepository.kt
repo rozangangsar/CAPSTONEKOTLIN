@@ -23,7 +23,8 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private val leftGaitProcessor = SideGaitProcessor(InsoleSide.LEFT, SensorThresholdProfile.defaults(4))
     private val rightGaitProcessor = SideGaitProcessor(InsoleSide.RIGHT, SensorThresholdProfile.defaults(4))
     private val metricsAccumulator = GaitMetricsAccumulator()
-    private val classifier: GaitClassifier = ModelNotInstalledClassifier()
+    private val classifier: GaitClassifier = runCatching { TfliteGaitClassifier(context) }
+        .getOrElse { Log.e("SmartInsolePipeline", "Model load failed", it); ModelNotInstalledClassifier() }
     private val mlInputBuffer = ArrayDeque<SynchronizedFrame>()
     private val mutableSnapshot = MutableStateFlow(PipelineSnapshot())
     private val mutableFrames = MutableSharedFlow<ProcessedSynchronizedFrame>(extraBufferCapacity = 512)
@@ -31,6 +32,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     val frames: SharedFlow<ProcessedSynchronizedFrame> = mutableFrames.asSharedFlow()
     private var processingJob: Job? = null
     private var uiJob: Job? = null
+    private var inferenceJob: Job? = null
     private var leftDevice = DeviceRuntimeState(InsoleSide.LEFT)
     private var rightDevice = DeviceRuntimeState(InsoleSide.RIGHT)
     private var leftGait = GaitSideState()
@@ -42,6 +44,9 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private val recentLeft = ArrayDeque<List<Int>>()
     private val recentRight = ArrayDeque<List<Int>>()
     private var uiTicks = 0
+    private var framesSinceInference = 0
+    private var latestPrediction = Prediction()
+    private var modelError: String? = null
 
     fun start() {
         if (processingJob?.isActive == true) return
@@ -66,7 +71,9 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     fun stop() {
         processingJob?.cancel()
         uiJob?.cancel()
+        inferenceJob?.cancel()
         ble.stop()
+        classifier.close()
     }
 
     fun calibrationBaseline(): Map<String, Double> = buildMap {
@@ -121,12 +128,37 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             if (frame.valid) {
                 mlInputBuffer.addLast(frame)
                 while (mlInputBuffer.size > 500) mlInputBuffer.removeFirst()
+                scheduleInference()
             }
             mutableFrames.tryEmit(ProcessedSynchronizedFrame(
                 frame, leftGait.contactState, rightGait.contactState,
                 leftEvent, rightEvent, leftGait.cycleCount, rightGait.cycleCount,
             ))
         }
+    }
+
+    private fun scheduleInference() {
+        val metadata = classifier.metadata ?: return
+        if (mlInputBuffer.size < metadata.inputLength || ++framesSinceInference < metadata.stride) return
+        if (synchronizer.quality(SystemClock.elapsedRealtimeNanos()) == SyncQuality.LOST || inferenceJob?.isActive == true) return
+        framesSinceInference = 0
+        val frames = mlInputBuffer.takeLast(metadata.inputLength)
+        val samples = frames.map { frame ->
+            metadata.channelNames.mapIndexed { index, name -> channelValue(name, frame, metadata.normalizationMean[index]) }
+        }
+        inferenceJob = scope.launch {
+            runCatching { classifier.classify(GaitModelInput(metadata.samplingRate, metadata.channelNames, samples)) }
+                .onSuccess { latestPrediction = it; modelError = null }
+                .onFailure { modelError = it.message ?: "Inference failed"; Log.e("SmartInsolePipeline", "Inference failed", it) }
+        }
+    }
+
+    private fun channelValue(name: String, frame: SynchronizedFrame, missingValue: Float): Float {
+        val side = if (name.startsWith("left_")) frame.left else frame.right
+        val field = name.substringAfter('_')
+        if (field.startsWith("fsr")) return side?.values?.getOrNull(field.removePrefix("fsr").toInt() - 1)?.toFloat() ?: missingValue
+        val imuIndex = listOf("imu_ax", "imu_ay", "imu_az", "imu_gx", "imu_gy", "imu_gz").indexOf(field)
+        return side?.packet?.imuValues?.getOrNull(imuIndex)?.toFloat() ?: missingValue
     }
 
     private fun updateConnection(event: BleEvent.State) {
@@ -155,8 +187,8 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             leftGait = leftGait,
             rightGait = rightGait,
             metrics = metrics,
-            modelStatus = classifier.status,
-            prediction = Prediction(),
+            modelStatus = if (modelError == null) classifier.status else ModelStatus.ERROR,
+            prediction = latestPrediction,
             latestFrame = latestFrame,
             message = message,
         )
@@ -165,7 +197,8 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
                 "leftHz=${leftDevice.statistics.effectiveSampleRateHz} rightHz=${rightDevice.statistics.effectiveSampleRateHz} " +
                 "leftResidual=${leftDevice.statistics.syncResidualMs} rightResidual=${rightDevice.statistics.syncResidualMs} " +
                 "leftDrift=${leftDevice.statistics.clockDriftPpm} rightDrift=${rightDevice.statistics.clockDriftPpm} " +
-                "active=${synchronizer.leftClock.activeAnchorCount}/${synchronizer.rightClock.activeAnchorCount} frame=${latestFrame != null}")
+                "active=${synchronizer.leftClock.activeAnchorCount}/${synchronizer.rightClock.activeAnchorCount} frame=${latestFrame != null} " +
+                "model=${classifier.status} prediction=${latestPrediction.label} latency=${latestPrediction.inferenceLatencyMs}")
         }
     }
 
