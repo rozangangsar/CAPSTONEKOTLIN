@@ -69,7 +69,7 @@ class DatasetRecorder(private val context: Context) {
         addAll((1..8).map { "right_fsr$it" })
         addAll(listOf("left_imu_ax", "left_imu_ay", "left_imu_az", "left_imu_gx", "left_imu_gy", "left_imu_gz"))
         addAll(listOf("right_imu_ax", "right_imu_ay", "right_imu_az", "right_imu_gx", "right_imu_gy", "right_imu_gz"))
-        addAll(listOf("left_contact_state", "right_contact_state", "left_gait_event", "right_gait_event", "sync_error_ms", "left_valid", "right_valid", "left_interpolated", "right_interpolated", "gait_cycle_id", "ground_truth_label", "subject_id", "session_id"))
+        addAll(listOf("left_contact_state", "right_contact_state", "left_gait_event", "right_gait_event", "sync_error_ms", "left_valid", "right_valid", "left_interpolated", "right_interpolated", "gait_cycle_id", "activity_state", "used_for_ml", "prediction", "confidence", "ground_truth_label", "subject_id", "session_id"))
     }.joinToString(",")
 
     private fun csvRow(processed: ProcessedSynchronizedFrame, meta: RecordingMetadata): String {
@@ -88,6 +88,8 @@ class DatasetRecorder(private val context: Context) {
             add(frame.leftValid.toString()); add(frame.rightValid.toString())
             add((frame.left?.interpolated == true).toString()); add((frame.right?.interpolated == true).toString())
             add("L${processed.leftCycleId}-R${processed.rightCycleId}")
+            add(processed.activityState.name); add(processed.usedForMl.toString())
+            add(processed.prediction.label.orEmpty()); add(processed.prediction.confidence?.toString().orEmpty())
             add(escape(meta.label)); add(escape(meta.subjectId)); add(escape(meta.sessionId))
         }.joinToString(",")
     }

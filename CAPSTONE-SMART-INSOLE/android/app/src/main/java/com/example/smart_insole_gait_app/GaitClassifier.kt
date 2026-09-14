@@ -56,6 +56,7 @@ class TfliteGaitClassifier(context: Context) : GaitClassifier {
             label = metadata.classNames[if (abnormal) 1 else 0],
             confidence = if (abnormal) abnormalProbability else 1.0 - abnormalProbability,
             inferenceLatencyMs = latencyMs,
+            abnormalProbability = abnormalProbability,
         )
     }
 

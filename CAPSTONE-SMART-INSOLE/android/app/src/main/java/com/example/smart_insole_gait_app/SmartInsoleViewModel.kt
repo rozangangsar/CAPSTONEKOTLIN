@@ -87,6 +87,9 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectTab(tab: AppTab) = mutableState.update { it.copy(selectedTab = tab) }
+    fun toggleAnalysis() {
+        if (state.value.pipeline.analysisActive) repository.stopAnalysis() else repository.startAnalysis()
+    }
     fun setSubjectId(value: String) = updateSession { copy(subjectId = value, error = null) }
     fun setSessionId(value: String) = updateSession { copy(sessionId = value, error = null) }
     fun setLabel(value: String) = updateSession { copy(label = value, error = null) }

@@ -23,6 +23,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private val leftGaitProcessor = SideGaitProcessor(InsoleSide.LEFT, SensorThresholdProfile.defaults(4))
     private val rightGaitProcessor = SideGaitProcessor(InsoleSide.RIGHT, SensorThresholdProfile.defaults(4))
     private val metricsAccumulator = GaitMetricsAccumulator()
+    private val activityDetector = ActivityDetector()
     private val classifier: GaitClassifier = runCatching { TfliteGaitClassifier(context) }
         .getOrElse { Log.e("SmartInsolePipeline", "Model load failed", it); ModelNotInstalledClassifier() }
     private val mlInputBuffer = ArrayDeque<SynchronizedFrame>()
@@ -47,6 +48,9 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private var framesSinceInference = 0
     private var latestPrediction = Prediction()
     private var modelError: String? = null
+    private val windowPredictions = ArrayDeque<Prediction>()
+    private var inferenceCount = 0
+    private var predictionFinal = false
 
     fun start() {
         if (processingJob?.isActive == true) return
@@ -74,6 +78,21 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
         inferenceJob?.cancel()
         ble.stop()
         classifier.close()
+    }
+
+    fun startAnalysis() {
+        activityDetector.start()
+        mlInputBuffer.clear()
+        windowPredictions.clear()
+        latestPrediction = Prediction()
+        inferenceCount = 0
+        predictionFinal = false
+        framesSinceInference = 0
+    }
+
+    fun stopAnalysis() {
+        activityDetector.stop()
+        predictionFinal = inferenceCount >= 3
     }
 
     fun calibrationBaseline(): Map<String, Double> = buildMap {
@@ -125,7 +144,13 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
                 rightGait = rightGait.copy(contactState = result.state, lastEvent = result.event ?: rightGait.lastEvent, cycleCount = rightGait.cycleCount + if (result.completedCycle != null) 1 else 0)
                 metrics = metricsAccumulator.accept(InsoleSide.RIGHT, frame.timestampNs, result.event, result.completedCycle)
             }
-            if (frame.valid) {
+            val activity = activityDetector.accept(frame)
+            if (activity.enteredWalking) {
+                mlInputBuffer.clear()
+                framesSinceInference = 0
+            }
+            val usedForMl = frame.valid && activity.state == ActivityState.WALKING
+            if (usedForMl) {
                 mlInputBuffer.addLast(frame)
                 while (mlInputBuffer.size > 500) mlInputBuffer.removeFirst()
                 scheduleInference()
@@ -133,6 +158,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             mutableFrames.tryEmit(ProcessedSynchronizedFrame(
                 frame, leftGait.contactState, rightGait.contactState,
                 leftEvent, rightEvent, leftGait.cycleCount, rightGait.cycleCount,
+                activity.state, usedForMl, latestPrediction,
             ))
         }
     }
@@ -148,9 +174,28 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
         }
         inferenceJob = scope.launch {
             runCatching { classifier.classify(GaitModelInput(metadata.samplingRate, metadata.channelNames, samples)) }
-                .onSuccess { latestPrediction = it; modelError = null }
+                .onSuccess {
+                    windowPredictions.addLast(it)
+                    while (windowPredictions.size > 10) windowPredictions.removeFirst()
+                    inferenceCount++
+                    latestPrediction = aggregatePredictions(windowPredictions)
+                    predictionFinal = windowPredictions.size >= 10
+                    modelError = null
+                }
                 .onFailure { modelError = it.message ?: "Inference failed"; Log.e("SmartInsolePipeline", "Inference failed", it) }
         }
+    }
+
+    private fun aggregatePredictions(values: Collection<Prediction>): Prediction {
+        val probabilities = values.mapNotNull { it.abnormalProbability }
+        if (probabilities.isEmpty()) return values.lastOrNull() ?: Prediction()
+        val abnormal = probabilities.average()
+        return Prediction(
+            label = if (abnormal >= 0.5) "ABNORMAL" else "NORMAL",
+            confidence = maxOf(abnormal, 1.0 - abnormal),
+            inferenceLatencyMs = values.lastOrNull()?.inferenceLatencyMs,
+            abnormalProbability = abnormal,
+        )
     }
 
     private fun channelValue(name: String, frame: SynchronizedFrame, missingValue: Float): Float {
@@ -189,6 +234,10 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             metrics = metrics,
             modelStatus = if (modelError == null) classifier.status else ModelStatus.ERROR,
             prediction = latestPrediction,
+            activityState = activityDetector.state,
+            analysisActive = activityDetector.analysisActive,
+            mlWindowCount = inferenceCount,
+            predictionFinal = predictionFinal,
             latestFrame = latestFrame,
             message = message,
         )
@@ -198,7 +247,9 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
                 "leftResidual=${leftDevice.statistics.syncResidualMs} rightResidual=${rightDevice.statistics.syncResidualMs} " +
                 "leftDrift=${leftDevice.statistics.clockDriftPpm} rightDrift=${rightDevice.statistics.clockDriftPpm} " +
                 "active=${synchronizer.leftClock.activeAnchorCount}/${synchronizer.rightClock.activeAnchorCount} frame=${latestFrame != null} " +
-                "model=${classifier.status} prediction=${latestPrediction.label} latency=${latestPrediction.inferenceLatencyMs}")
+                "activity=${activityDetector.state} model=${classifier.status} prediction=${latestPrediction.label} " +
+                "windows=$inferenceCount final=$predictionFinal latency=${latestPrediction.inferenceLatencyMs} " +
+                "activityMetrics=${activityDetector.diagnostics}")
         }
     }
 

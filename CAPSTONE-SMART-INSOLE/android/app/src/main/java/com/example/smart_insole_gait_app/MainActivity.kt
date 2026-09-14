@@ -80,7 +80,7 @@ fun SmartInsoleApp(vm: SmartInsoleViewModel = viewModel()) {
     ) { padding ->
         Box(Modifier.padding(padding)) {
             when (state.selectedTab) {
-                AppTab.HOME -> HomeScreen(state.pipeline)
+                AppTab.HOME -> HomeScreen(state.pipeline, vm::toggleAnalysis)
                 AppTab.CALIBRATION -> CalibrationScreen(state.calibration, state.pipeline, vm::startCalibration)
                 AppTab.DASHBOARD -> ResearchStatusScreen(state.pipeline)
                 AppTab.SESSION -> RecordingScreen(state.session, state.pipeline, vm)
@@ -90,9 +90,25 @@ fun SmartInsoleApp(vm: SmartInsoleViewModel = viewModel()) {
 }
 
 @Composable
-private fun HomeScreen(pipeline: PipelineSnapshot) {
+private fun HomeScreen(pipeline: PipelineSnapshot, onToggleAnalysis: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { StatusBanner(pipeline.message, pipeline.syncQuality) }
+        item {
+            AppCard {
+                Text("Activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(pipeline.activityState.name, color = when (pipeline.activityState) { ActivityState.WALKING -> Success; ActivityState.UNKNOWN -> Danger; else -> Warning }, fontWeight = FontWeight.Bold)
+                Text(when (pipeline.activityState) {
+                    ActivityState.IDLE -> "Press Start analysis when ready."
+                    ActivityState.WAITING_FOR_WALKING -> "Stand naturally, then begin walking."
+                    ActivityState.WALKING -> if (pipeline.mlWindowCount == 0) "Collecting the first 2-second gait window." else "Analyzing walking windows."
+                    ActivityState.WALKING_STOPPED -> "Walking stopped. The last session result is preserved."
+                    ActivityState.UNKNOWN -> "Waiting for valid synchronized data."
+                })
+                Button(onClick = onToggleAnalysis, enabled = pipeline.analysisActive || pipeline.syncQuality != SyncQuality.LOST, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (pipeline.analysisActive) "Finish analysis" else "Start analysis")
+                }
+            }
+        }
         item { Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { DeviceCard("Left", pipeline.leftDevice, Modifier.weight(1f)); DeviceCard("Right", pipeline.rightDevice, Modifier.weight(1f)) } }
         item { Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { FootCard("Left pressure", pipeline.latestFrame?.left?.values.orEmpty(), pipeline.leftGait, Modifier.weight(1f)); FootCard("Right pressure", pipeline.latestFrame?.right?.values.orEmpty(), pipeline.rightGait, Modifier.weight(1f)) } }
         item {
@@ -100,12 +116,13 @@ private fun HomeScreen(pipeline: PipelineSnapshot) {
                 Text("ML inference", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(when (pipeline.modelStatus) {
                     ModelStatus.NOT_INSTALLED -> "MODEL NOT INSTALLED"
-                    ModelStatus.TEST_MODEL -> "TEST MODEL · " + (pipeline.prediction.label ?: "Filling 2-second buffer")
+                    ModelStatus.TEST_MODEL -> "TEST MODEL · " + (pipeline.prediction.label ?: if (pipeline.analysisActive) "Waiting for walking" else "Analysis not started")
                     ModelStatus.ERROR -> "MODEL ERROR"
                     ModelStatus.READY -> pipeline.prediction.label ?: "Filling 2-second buffer"
                 }, fontWeight = FontWeight.Bold)
                 pipeline.prediction.confidence?.let { Text("Confidence " + format(it * 100, 1) + "%") }
                 pipeline.prediction.inferenceLatencyMs?.let { Text("Inference " + format(it, 2) + " ms") }
+                if (pipeline.mlWindowCount > 0) Text((if (pipeline.predictionFinal) "FINAL" else "PROVISIONAL") + " · " + pipeline.mlWindowCount + " valid windows")
                 Text(if (pipeline.modelStatus == ModelStatus.TEST_MODEL) "Functional test only. Retrain with final bilateral dataset." else "Inference stays disabled while synchronization is LOST.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
         }
@@ -143,6 +160,8 @@ private fun ResearchStatusScreen(pipeline: PipelineSnapshot) {
                 StatusRow("Cadence", pipeline.metrics.cadenceSpm?.let { format(it, 1) + " spm" } ?: "—")
                 StatusRow("Asymmetry", pipeline.metrics.asymmetryPercent?.let { format(it, 1) + "%" } ?: "—")
                 StatusRow("ML status", pipeline.modelStatus.name)
+                StatusRow("Activity", pipeline.activityState.name)
+                StatusRow("ML windows", pipeline.mlWindowCount.toString())
                 StatusRow("Prediction", pipeline.prediction.label ?: "—")
                 StatusRow("Inference", pipeline.prediction.inferenceLatencyMs?.let { format(it, 2) + " ms" } ?: "—")
             }
