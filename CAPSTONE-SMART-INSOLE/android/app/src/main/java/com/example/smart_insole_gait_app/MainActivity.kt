@@ -67,8 +67,11 @@ class MainActivity:ComponentActivity() {
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=22.dp,vertical=14.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.ic_insole_brand),contentDescription=null,modifier=Modifier.width(22.dp).height(40.dp))
-                Spacer(Modifier.width(7.dp));Text("Smart Insole",style=MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.weight(1f));Text("BLE lokal",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Smart Insole",style=MaterialTheme.typography.titleSmall)
+                    Text("BRIN - Capstone D-07 DTETI UGM",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
+                }
             }
             Spacer(Modifier.height(16.dp));Text(state.selectedTab.title,style=MaterialTheme.typography.headlineLarge)
         }
