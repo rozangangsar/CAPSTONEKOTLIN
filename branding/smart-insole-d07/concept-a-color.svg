@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title desc">
+  <title id="title">Smart Insole D-07 — color exploration</title>
+  <desc id="desc">Two offset curved forms in indigo and teal define a forward path.</desc>
+  <path fill="#1A237E" d="M108 48C70 48 44 78 44 114V166C44 188 60 204 80 204C100 204 116 188 116 166V150H92V114C92 98 100 88 116 88V48Z"/>
+  <path fill="#167D8D" d="M148 208C186 208 212 178 212 142V90C212 68 196 52 176 52C156 52 140 68 140 90V106H164V142C164 158 156 168 140 168V208Z"/>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 256" width="760" height="256" role="img" aria-labelledby="title desc">
+  <title id="title">Smart Insole D-07 — exploratory lockup</title>
+  <desc id="desc">Langkah Selaras symbol with Smart Insole and D-07 lettering. Text remains editable in this draft.</desc>
+  <g fill="#111111">
+    <path d="M108 48C70 48 44 78 44 114V166C44 188 60 204 80 204C100 204 116 188 116 166V150H92V114C92 98 100 88 116 88V48Z"/>
+    <path d="M148 208C186 208 212 178 212 142V90C212 68 196 52 176 52C156 52 140 68 140 90V106H164V142C164 158 156 168 140 168V208Z"/>
+    <text x="284" y="128" font-family="Arial, sans-serif" font-size="64" font-weight="700" letter-spacing="-2">Smart Insole</text>
+    <text x="288" y="178" font-family="Arial, sans-serif" font-size="28" font-weight="600" letter-spacing="6">D-07</text>
+  </g>
+</svg>
