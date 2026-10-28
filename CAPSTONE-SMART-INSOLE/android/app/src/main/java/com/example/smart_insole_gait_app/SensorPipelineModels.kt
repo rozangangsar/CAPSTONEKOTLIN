@@ -112,7 +112,8 @@ data class PipelineSnapshot(
     val rightLive: RawSensorPacket? = null,
     val leftHistory: List<LiveSensorPoint> = emptyList(),
     val rightHistory: List<LiveSensorPoint> = emptyList(),
-    val message: String = "NO LIVE SENSOR DATA",
+    val calibration: CalibrationSnapshot = CalibrationSnapshot(),
+    val message: String = "Menunggu insole",
 )
 
 data class SyncConfig(

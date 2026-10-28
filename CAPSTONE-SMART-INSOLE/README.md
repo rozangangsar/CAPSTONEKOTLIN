@@ -1,40 +1,24 @@
-# Smart Insole — Kotlin
+# Smart Insole Kotlin
 
-Versi Android native dari aplikasi Smart Insole. Project Flutter asli tetap berada di
-`C:\Users\ROZAN\source\repos\CAPSTONE` dan tidak diperlukan untuk membangun project ini.
+Aplikasi HP Android native, BLE langsung ke smart insole kiri/kanan.
+Kotlin + Jetpack Compose + coroutines + TensorFlow Lite. Tidak memerlukan
+project Flutter CAPSTONE atau server AWS.
 
-## Stack
-
-- Kotlin dan Jetpack Compose Material 3
-- ViewModel, StateFlow, dan Coroutines
-- OkHttp WebSocket
-- Preferences DataStore
-
-## Menjalankan
-
-Buka folder `android` di Android Studio, atau gunakan PowerShell:
+Desain cerah-biru mengikuti aplikasi laptop: heatmap bilateral, grafik kanal,
+dua kalibrasi, rekaman dan CNN setelah Stop. Teks teknis berada di detail.
 
 ```powershell
-cd C:\Users\ROZAN\source\repos\CAPSTONEKOTLIN\CAPSTONE-SMART-INSOLE\android
-.\gradlew.bat assembleDebug
-```
-
-APK dihasilkan di `app\build\outputs\apk\debug\app-debug.apk`.
-
-Untuk memasang ke emulator yang sudah aktif:
-
-```powershell
+cd android
+.\gradlew.bat testDebugUnitTest assembleDebug
 .\gradlew.bat installDebug
 ```
 
-## Verifikasi
+JDK17/21, Android SDK36. APK: android/app/build/outputs/apk/debug/app-debug.apk.
 
-```powershell
-.\gradlew.bat testDebugUnitTest assembleDebug
-```
+Panduan terbaru: [LIVE_SENSOR_GUIDE.md](android/LIVE_SENSOR_GUIDE.md).
+Desain: [DESIGN.md](android/DESIGN.md).
 
-## Sumber data
-
-Endpoint default masih `ws://YOUR_AWS_ENDPOINT/ws`. Selama placeholder itu belum diganti,
-aplikasi menjalankan demo stream lokal. Ubah `GaitStreamRepository.DEFAULT_ENDPOINT` saat
-endpoint sesungguhnya tersedia.
+Kalibrasi tekanan BLE adalah titik nol respons firmware karena BLE belum
+mengirim raw FDC. Model masih FUNCTIONAL_TEST_ONLY; belum model riset terlatih
+untuk sensor kapasitif saat ini. Gunakan dua kaki valid dan sinkron untuk CNN,
+atau satu kaki untuk rekaman engineering. File lama tidak dihapus.

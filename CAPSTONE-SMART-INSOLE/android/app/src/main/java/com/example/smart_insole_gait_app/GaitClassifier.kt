@@ -45,6 +45,7 @@ class TfliteGaitClassifier(context: Context) : GaitClassifier {
         samples.forEachIndexed { time, channels ->
             require(channels.size == metadata.channelNames.size)
             channels.forEachIndexed { channel, value ->
+                require(value.isFinite() && metadata.normalizationStd[channel].isFinite() && metadata.normalizationStd[channel] > 0) { "Normalisasi/input model tidak valid" }
                 tensor[0][time][channel] = (value - metadata.normalizationMean[channel]) / metadata.normalizationStd[channel]
             }
         }
@@ -52,7 +53,8 @@ class TfliteGaitClassifier(context: Context) : GaitClassifier {
         val started = SystemClock.elapsedRealtimeNanos()
         interpreter.run(tensor, output)
         val latencyMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
-        val abnormalProbability = output[0][0].toDouble().coerceIn(0.0, 1.0)
+        val abnormalProbability = output[0][0].toDouble()
+        require(abnormalProbability.isFinite() && abnormalProbability in 0.0..1.0) { "Output model tidak valid" }
         val abnormal = abnormalProbability >= metadata.decisionThreshold
         Prediction(
             label = metadata.classNames[if (abnormal) 1 else 0],
