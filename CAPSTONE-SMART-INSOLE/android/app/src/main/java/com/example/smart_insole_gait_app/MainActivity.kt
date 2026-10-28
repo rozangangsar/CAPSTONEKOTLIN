@@ -70,7 +70,7 @@ class MainActivity:ComponentActivity() {
                 Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Smart Insole",style=MaterialTheme.typography.titleSmall)
-                    Text("BRIN - Capstone D-07 DTETI UGM",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
+                    Text("Capstone D-07 DTETI UGM - BRIN",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
                 }
             }
             Spacer(Modifier.height(16.dp));Text(state.selectedTab.title,style=MaterialTheme.typography.headlineLarge)
