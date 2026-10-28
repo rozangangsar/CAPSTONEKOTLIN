@@ -8,6 +8,8 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -64,7 +66,7 @@ class MainActivity:ComponentActivity() {
     Scaffold(containerColor=InsolePaper,topBar={
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=22.dp,vertical=14.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Icon(Icons.Outlined.GraphicEq,null,tint=InsoleBlue,modifier=Modifier.size(22.dp))
+                Image(painterResource(R.drawable.ic_insole_brand),contentDescription=null,modifier=Modifier.width(22.dp).height(40.dp))
                 Spacer(Modifier.width(7.dp));Text("Smart Insole",style=MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.weight(1f));Text("BLE lokal",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
             }

@@ -39,3 +39,7 @@ still uses its original input and normalization, excluding new host filtering.
 Connection labels accompany colors; channel controls expose selected state;
 heatmaps/charts have accessible descriptions plus numeric alternatives.
 Short instructions stay visible; technical caveats use progressive disclosure.
+
+## Brand mark
+
+The header uses ic_insole_brand.xml, derived from the original launcher insole/S/plus artwork without launcher padding. Full-color indigo/teal artwork remains untinted. The launcher itself is unchanged. The matching laptop sidebar uses its white cutout variant.
