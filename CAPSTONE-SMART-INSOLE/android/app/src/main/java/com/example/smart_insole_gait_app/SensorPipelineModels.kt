@@ -16,6 +16,8 @@ data class RawSensorPacket(
     val sensorValues: List<Int>,
     val imuValues: List<Int>,
     val androidReceiveTimestampNs: Long,
+    val sensorDataValid: Boolean = true,
+    val sensorValidMask: Int = if (sensorDataValid) 255 else 0,
 )
 
 data class MappedSensorSample(
@@ -106,14 +108,18 @@ data class PipelineSnapshot(
     val mlWindowCount: Int = 0,
     val predictionFinal: Boolean = false,
     val latestFrame: SynchronizedFrame? = null,
+    val leftLive: RawSensorPacket? = null,
+    val rightLive: RawSensorPacket? = null,
+    val leftHistory: List<LiveSensorPoint> = emptyList(),
+    val rightHistory: List<LiveSensorPoint> = emptyList(),
     val message: String = "NO LIVE SENSOR DATA",
 )
 
 data class SyncConfig(
-    val samplePeriodNs: Long = 10_000_000L,
+    val samplePeriodNs: Long = 33_333_333L,
     val bufferCapacity: Int = 512,
-    val maxInterpolationGapNs: Long = 20_000_000L,
-    val maxNearestErrorNs: Long = 7_000_000L,
+    val maxInterpolationGapNs: Long = 45_000_000L,
+    val maxNearestErrorNs: Long = 16_000_000L,
     val staleAfterNs: Long = 750_000_000L,
     val goodResidualMs: Double = 4.0,
     val degradedResidualMs: Double = 12.0,
@@ -148,8 +154,8 @@ data class ActivityDetectionConfig(
     val stoppedPressureRange: Double = 35.0,
     val minimumTransitionsPerSide: Int = 2,
     val minimumValidFrameRatio: Double = 0.90,
-    val leftSensorIndices: Set<Int> = setOf(2),
-    val rightSensorIndices: Set<Int> = setOf(1, 2, 3),
+    val leftSensorIndices: Set<Int> = (0..7).toSet(),
+    val rightSensorIndices: Set<Int> = (0..7).toSet(),
 )
 
 data class GaitModelInput(
@@ -170,4 +176,5 @@ data class ModelMetadata(
     val normalizationStd: List<Float>,
     val classNames: List<String>,
     val decisionThreshold: Float,
+    val networkInputLength: Int = inputLength,
 )

@@ -111,7 +111,6 @@ private fun HomeScreen(pipeline: PipelineSnapshot, onToggleAnalysis: () -> Unit)
             }
         }
         item { Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { DeviceCard("Left", pipeline.leftDevice, Modifier.weight(1f)); DeviceCard("Right", pipeline.rightDevice, Modifier.weight(1f)) } }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { FootCard("Left pressure", pipeline.latestFrame?.left?.values.orEmpty(), pipeline.leftGait, Modifier.weight(1f)); FootCard("Right pressure", pipeline.latestFrame?.right?.values.orEmpty(), pipeline.rightGait, Modifier.weight(1f)) } }
         item {
             AppCard {
                 Text("ML inference", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -127,6 +126,7 @@ private fun HomeScreen(pipeline: PipelineSnapshot, onToggleAnalysis: () -> Unit)
                 Text(if (pipeline.modelStatus == ModelStatus.TEST_MODEL) "Functional test only. Retrain with final bilateral dataset." else "Inference stays disabled while synchronization is LOST.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
         }
+        item { AppCard { LiveSensorPanel(pipeline) } }
     }
 }
 
@@ -136,7 +136,7 @@ private fun CalibrationScreen(state: CalibrationState, pipeline: PipelineSnapsho
         item {
             AppCard {
                 Text("Sensor baseline", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Wear both insoles and stand still for three seconds.")
+                Text("Keep both insoles unloaded and still for three seconds. This adjusts contact detection thresholds; the ESP baseline is separate.")
                 Button(onStart, enabled = !state.isCalibrating && pipeline.latestFrame != null, modifier = Modifier.fillMaxWidth()) { Text(if (state.isCalibrating) "Calibrating…" else "Start calibration") }
                 state.error?.let { Text(it, color = Danger) }
             }
@@ -149,7 +149,7 @@ private fun CalibrationScreen(state: CalibrationState, pipeline: PipelineSnapsho
 @Composable
 private fun ResearchStatusScreen(pipeline: PipelineSnapshot) {
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { AppCard { Text("Synchronization", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); StatusRow("Quality", pipeline.syncQuality.label()); StatusRow("Frame error", pipeline.syncErrorMs?.let { format(it, 3) + " ms" } ?: "—"); StatusRow("Processing / UI", "100 Hz / 10 Hz") } }
+        item { AppCard { Text("Synchronization", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); StatusRow("Quality", pipeline.syncQuality.label()); StatusRow("Frame error", pipeline.syncErrorMs?.let { format(it, 3) + " ms" } ?: "—"); StatusRow("Processing / UI", "30 Hz / 10 Hz") } }
         item { DeviceDiagnostics("LEFT", pipeline.leftDevice) }
         item { DeviceDiagnostics("RIGHT", pipeline.rightDevice) }
         item {
@@ -179,12 +179,16 @@ private fun RecordingScreen(state: SessionRecorderState, pipeline: PipelineSnaps
         item { OutlinedTextField(state.notes, vm::setNotes, enabled = !state.isRecording, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth()) }
         item {
             AppCard {
-                Text(if (state.isRecording) "Recording synchronized frames" else "Ready to record", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(if (state.isRecording) "Recording live sensor data" else "Ready to record", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(formatElapsed(state.elapsed), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                Text(state.sampleCount.toString() + " frames · " + pipeline.syncQuality.label())
-                Button(vm::toggleRecording, enabled = !state.isSaving && (state.isRecording || pipeline.syncQuality != SyncQuality.LOST), modifier = Modifier.fillMaxWidth()) { Text(if (state.isSaving) "Saving…" else if (state.isRecording) "Stop and save" else "Start recording") }
+                Text(state.sampleCount.toString() + " packets · " + pipeline.syncQuality.label())
+                Text("Saves received sensor packets and synchronized frames when available. One connected insole can be recorded.", style = MaterialTheme.typography.bodySmall)
+                Button(vm::toggleRecording, enabled = !state.isSaving && (state.isRecording || pipeline.leftLive != null || pipeline.rightLive != null), modifier = Modifier.fillMaxWidth()) { Text(if (state.isSaving) "Saving…" else if (state.isRecording) "Stop and save" else "Start recording") }
                 state.error?.let { Text(it, color = Danger) }
                 state.outputPath?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
+                if (state.outputPath != null && !state.isRecording) {
+                    OutlinedButton(vm::shareDataset, enabled = !state.isSaving, modifier = Modifier.fillMaxWidth()) { Text("Export CSV + metadata") }
+                }
             }
         }
     }

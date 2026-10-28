@@ -1,6 +1,13 @@
 package com.example.smart_insole_gait_app
 
 import android.app.Application
+import android.content.Intent
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -85,6 +92,11 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         repository.start()
+        viewModelScope.launch {
+            repository.packets.collect { packet ->
+                if (state.value.session.isRecording) recorder.appendPacket(packet)
+            }
+        }
     }
 
     fun selectTab(tab: AppTab) = mutableState.update { it.copy(selectedTab = tab) }
@@ -103,16 +115,48 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     fun setLabel(value: String) = updateSession { copy(label = value, error = null) }
     fun setNotes(value: String) = updateSession { copy(notes = value, error = null) }
 
+    fun shareDataset() {
+        val session = state.value.session
+        if (session.isRecording || session.isSaving) return
+        val path = session.outputPath ?: return
+        viewModelScope.launch {
+            updateSession { copy(isSaving = true) }
+            runCatching {
+                val app = getApplication<Application>()
+                val zip = withContext(Dispatchers.IO) {
+                    val folder = File(path)
+                    require(folder.isDirectory) { "Saved dataset is unavailable" }
+                    val output = File(File(app.cacheDir, "dataset_exports").apply { mkdirs() }, "${folder.name}.zip")
+                    ZipOutputStream(output.outputStream()).use { stream ->
+                        folder.listFiles().orEmpty().filter { it.isFile }.forEach { file ->
+                            stream.putNextEntry(ZipEntry(file.name))
+                            file.inputStream().use { it.copyTo(stream) }
+                            stream.closeEntry()
+                        }
+                    }
+                    output
+                }
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.datasets", zip)
+                val send = Intent(Intent.ACTION_SEND).setType("application/zip")
+                    .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .apply { clipData = android.content.ClipData.newRawUri("Dataset", uri) }
+                app.startActivity(Intent.createChooser(send, "Export sensor dataset").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { error -> updateSession { copy(error = error.message) } }
+            updateSession { copy(isSaving = false) }
+        }
+    }
+
     fun startCalibration() {
         if (state.value.calibration.isCalibrating) return
         calibrationJob?.cancel()
         calibrationJob = viewModelScope.launch {
             mutableState.update { it.copy(calibration = it.calibration.copy(isCalibrating = true, error = null)) }
             runCatching {
+                repository.beginCalibration()
                 delay(3_000)
                 if (state.value.pipeline.latestFrame == null) error("Connect both insoles before calibration")
                 val baseline = repository.calibrationBaseline()
-                if (baseline.size < 8) error("Need live samples from both insoles")
+                if (baseline.size != 16) error("Need eight live channels from each insole")
                 cache.saveBaseline(baseline)
                 repository.applyCalibration(baseline)
                 baseline
@@ -132,7 +176,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     private fun startRecording() {
         val session = state.value.session
         if (session.subjectId.isBlank()) return updateSession { copy(error = "Subject ID is required") }
-        if (state.value.pipeline.syncQuality == SyncQuality.LOST) return updateSession { copy(error = "Both synchronized insoles are required") }
+        if (state.value.pipeline.leftLive == null && state.value.pipeline.rightLive == null) return updateSession { copy(error = "Connect at least one insole with live sensor data") }
         val sessionId = session.sessionId.trim().ifBlank { "session-${UUID.randomUUID().toString().take(8)}" }
         viewModelScope.launch {
             runCatching { recorder.start(RecordingMetadata(session.subjectId.trim(), sessionId, session.label, session.notes.trim())) }
@@ -160,10 +204,10 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
                     patientName = snapshot.session.subjectId,
                     startedAt = snapshot.session.startedAt ?: Instant.now(),
                     endedAt = Instant.now(),
-                    result = "model not installed",
+                    result = snapshot.pipeline.prediction.label ?: "No prediction",
                     condition = null,
-                    confidence = 0.0,
-                    sampleCount = recorder.rowCount.toInt(),
+                    confidence = snapshot.pipeline.prediction.confidence ?: 0.0,
+                    sampleCount = recorder.packetCount.toInt(),
                     features = mapOf("cadence" to (snapshot.pipeline.metrics.cadenceSpm ?: 0.0), "asymmetry" to (snapshot.pipeline.metrics.asymmetryPercent ?: 0.0)),
                     leftAveragePressure = frame?.left?.values?.average() ?: 0.0,
                     rightAveragePressure = frame?.right?.values?.average() ?: 0.0,
@@ -173,7 +217,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
             }.onSuccess { (folder, sessions) ->
                 mutableState.update {
                     it.copy(
-                        session = it.session.copy(isSaving = false, startedAt = null, elapsed = Duration.ZERO, sampleCount = recorder.rowCount, outputPath = folder?.absolutePath),
+                        session = it.session.copy(isSaving = false, startedAt = null, elapsed = Duration.ZERO, sampleCount = recorder.packetCount, outputPath = folder?.absolutePath),
                         sessions = sessions,
                     )
                 }
@@ -188,7 +232,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
                 delay(1_000)
                 mutableState.update { current ->
                     val start = current.session.startedAt ?: return@update current
-                    current.copy(session = current.session.copy(elapsed = Duration.between(start, Instant.now()), sampleCount = recorder.rowCount))
+                    current.copy(session = current.session.copy(elapsed = Duration.between(start, Instant.now()), sampleCount = recorder.packetCount))
                 }
             }
         }

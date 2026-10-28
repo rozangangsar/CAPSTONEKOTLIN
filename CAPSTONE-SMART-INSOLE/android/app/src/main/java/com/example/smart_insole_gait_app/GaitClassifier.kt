@@ -30,7 +30,7 @@ class TfliteGaitClassifier(context: Context) : GaitClassifier {
 
     init {
         val inputShape = interpreter.getInputTensor(0).shape().toList()
-        require(inputShape == listOf(1, metadata.inputLength, metadata.channelNames.size)) {
+        require(inputShape == listOf(1, metadata.networkInputLength, metadata.channelNames.size)) {
             "Model shape $inputShape does not match metadata"
         }
         require(metadata.normalizationMean.size == metadata.channelNames.size && metadata.normalizationStd.size == metadata.channelNames.size)
@@ -38,9 +38,11 @@ class TfliteGaitClassifier(context: Context) : GaitClassifier {
 
     override suspend fun classify(input: GaitModelInput): Prediction = withContext(Dispatchers.Default) {
         require(input.samples.size == metadata.inputLength)
+        require(input.samplingRateHz == metadata.samplingRate)
         require(input.channelNames == metadata.channelNames)
-        val tensor = Array(1) { Array(metadata.inputLength) { FloatArray(metadata.channelNames.size) } }
-        input.samples.forEachIndexed { time, channels ->
+        val samples = adaptModelWindow(input.samples, metadata.networkInputLength)
+        val tensor = Array(1) { Array(metadata.networkInputLength) { FloatArray(metadata.channelNames.size) } }
+        samples.forEachIndexed { time, channels ->
             require(channels.size == metadata.channelNames.size)
             channels.forEachIndexed { channel, value ->
                 tensor[0][time][channel] = (value - metadata.normalizationMean[channel]) / metadata.normalizationStd[channel]
@@ -85,6 +87,7 @@ class TfliteGaitClassifier(context: Context) : GaitClassifier {
                 normalizationStd = json.getJSONArray("normalizationStd").floats(),
                 classNames = json.getJSONArray("classNames").strings(),
                 decisionThreshold = json.getDouble("decisionThreshold").toFloat(),
+                networkInputLength = json.optInt("networkInputLength", json.getInt("inputLength")),
             )
         }
     }

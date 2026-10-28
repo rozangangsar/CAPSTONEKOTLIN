@@ -26,10 +26,11 @@ class ContactStateDetector(private var profile: SensorThresholdProfile) {
             val off = profile.deactivationThresholds.getOrElse(index) { 80.0 }
             active[index] = if (active[index]) values[index] > off else values[index] > on
         }
-        val heel = active.getOrElse(0) { false }
-        val mid = active.getOrElse(1) { false }
-        val forefoot = active.getOrElse(2) { false }
-        val toe = active.getOrElse(3) { false }
+        val heel = if (active.size >= 8) SensorLayout.heel.any { active[it] } else active.getOrElse(0) { false }
+        val mid = if (active.size >= 8) SensorLayout.midfoot.any { active[it] } else active.getOrElse(1) { false }
+        val forefoot = if (active.size >= 8) SensorLayout.forefoot.any { active[it] } else active.getOrElse(2) { false }
+        // The current layout has forefoot electrodes, no separately validated toe region.
+        val toe = if (active.size >= 8) false else active.getOrElse(3) { false }
         return when {
             active.none { it } -> ContactState.AIR
             toe && !heel && !mid && !forefoot -> ContactState.TOE_ONLY

@@ -1,14 +1,17 @@
 {
-  "modelVersion": "test-legacy-v1",
+  "modelVersion": "test-legacy-v1-adapter30",
+  "networkInputLength": 200,
+  "trainingSamplingRate": 100,
+  "inputAdapter": "linear60to200_legacy_only",
   "purpose": "FUNCTIONAL_TEST_ONLY",
   "protocolVersion": 1,
-  "samplingRate": 100,
+  "samplingRate": 30,
   "windowType": "sliding",
-  "inputLength": 200,
-  "stride": 50,
+  "inputLength": 60,
+  "stride": 15,
   "inputShape": [
     1,
-    200,
+    60,
     28
   ],
   "channelNames": [

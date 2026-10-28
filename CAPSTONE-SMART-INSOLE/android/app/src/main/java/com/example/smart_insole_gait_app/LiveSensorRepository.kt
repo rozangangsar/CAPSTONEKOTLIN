@@ -1,4 +1,4 @@
-package com.example.smart_insole_gait_app
+﻿package com.example.smart_insole_gait_app
 
 import android.content.Context
 import android.os.SystemClock
@@ -20,8 +20,8 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private val config = SyncConfig()
     private val synchronizer = DualInsoleSynchronizer(config)
     private val ble = DualBleManager(context, scope)
-    private val leftGaitProcessor = SideGaitProcessor(InsoleSide.LEFT, SensorThresholdProfile.defaults(4))
-    private val rightGaitProcessor = SideGaitProcessor(InsoleSide.RIGHT, SensorThresholdProfile.defaults(4))
+    private val leftGaitProcessor = SideGaitProcessor(InsoleSide.LEFT, SensorThresholdProfile.defaults(8))
+    private val rightGaitProcessor = SideGaitProcessor(InsoleSide.RIGHT, SensorThresholdProfile.defaults(8))
     private val metricsAccumulator = GaitMetricsAccumulator()
     private val activityDetector = ActivityDetector()
     private val classifier: GaitClassifier = runCatching { TfliteGaitClassifier(context) }
@@ -31,6 +31,12 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private val mutableFrames = MutableSharedFlow<ProcessedSynchronizedFrame>(extraBufferCapacity = 512)
     val snapshot: StateFlow<PipelineSnapshot> = mutableSnapshot.asStateFlow()
     val frames: SharedFlow<ProcessedSynchronizedFrame> = mutableFrames.asSharedFlow()
+    private val mutablePackets = MutableSharedFlow<RawSensorPacket>(extraBufferCapacity = 512)
+    val packets: SharedFlow<RawSensorPacket> = mutablePackets.asSharedFlow()
+    private var latestLeftPacket: RawSensorPacket? = null
+    private var latestRightPacket: RawSensorPacket? = null
+    private val leftHistory = ArrayDeque<LiveSensorPoint>()
+    private val rightHistory = ArrayDeque<LiveSensorPoint>()
     private var processingJob: Job? = null
     private var uiJob: Job? = null
     private var inferenceJob: Job? = null
@@ -96,13 +102,23 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     }
 
     fun calibrationBaseline(): Map<String, Double> = buildMap {
+        val now = SystemClock.elapsedRealtimeNanos()
+        require(liveValues(latestLeftPacket, now, config.staleAfterNs) != null && liveValues(latestRightPacket, now, config.staleAfterNs) != null) { "Both insoles must be sending fresh data" }
+        require(latestLeftPacket?.sensorDataValid == true && latestRightPacket?.sensorDataValid == true) { "Sensor I2C invalid. Fix hardware before calibration" }
+        require(recentLeft.size >= 60 && recentRight.size >= 60) { "Need at least 60 fresh samples from each insole" }
+        require(recentLeft.all { it.size == 8 } && recentRight.all { it.size == 8 }) { "Expected eight sensors per insole" }
         averages(recentLeft).forEachIndexed { index, value -> put("left_fsr${index + 1}", value) }
         averages(recentRight).forEachIndexed { index, value -> put("right_fsr${index + 1}", value) }
     }
 
+    fun beginCalibration() {
+        recentLeft.clear()
+        recentRight.clear()
+    }
+
     fun applyCalibration(baseline: Map<String, Double>) {
         fun profile(prefix: String): SensorThresholdProfile {
-            val activation = (1..4).map { index -> maxOf(80.0, (baseline["${prefix}_fsr$index"] ?: 0.0) * 0.20) }
+            val activation = (1..8).map { index -> maxOf(80.0, (baseline["${prefix}_fsr$index"] ?: 0.0) * 0.20) }
             return SensorThresholdProfile(activation, activation.map { it * 0.70 })
         }
         leftGaitProcessor.updateThresholdProfile(profile("left"))
@@ -115,6 +131,11 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     }
 
     private fun processPacket(packet: RawSensorPacket) {
+        mutablePackets.tryEmit(packet)
+        if (packet.side == InsoleSide.LEFT) latestLeftPacket = packet else latestRightPacket = packet
+        val history = if (packet.side == InsoleSide.LEFT) leftHistory else rightHistory
+        history.addLast(LiveSensorPoint(packet.androidReceiveTimestampNs, packet.sensorValues))
+        while (history.size > 180 || (history.firstOrNull()?.timestampNs ?: packet.androidReceiveTimestampNs) < packet.androidReceiveTimestampNs - 5_000_000_000L) history.removeFirst()
         val recent = if (packet.side == InsoleSide.LEFT) recentLeft else recentRight
         recent.addLast(packet.sensorValues)
         while (recent.size > 300) recent.removeFirst()
@@ -154,6 +175,9 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
                 mlInputBuffer.addLast(frame)
                 while (mlInputBuffer.size > 500) mlInputBuffer.removeFirst()
                 scheduleInference()
+            } else {
+                mlInputBuffer.clear()
+                framesSinceInference = 0
             }
             mutableFrames.tryEmit(ProcessedSynchronizedFrame(
                 frame, leftGait.contactState, rightGait.contactState,
@@ -218,7 +242,10 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
         rightDevice = withPacketAge(rightDevice, lastRightPacketNs, now)
         val quality = synchronizer.quality(now)
         val message = when {
-            leftDevice.status != ConnectionStatus.CONNECTED || rightDevice.status != ConnectionStatus.CONNECTED -> "NO LIVE SENSOR DATA"
+            latestLeftPacket?.let { now - it.androidReceiveTimestampNs < config.staleAfterNs && !it.sensorDataValid } == true ||
+                latestRightPacket?.let { now - it.androidReceiveTimestampNs < config.staleAfterNs && !it.sensorDataValid } == true -> "Live packets received. Some sensors unavailable (I2C); gait analysis paused."
+            liveValues(latestLeftPacket, now, config.staleAfterNs) == null && liveValues(latestRightPacket, now, config.staleAfterNs) == null -> "Waiting for sensor data"
+            liveValues(latestLeftPacket, now, config.staleAfterNs) == null || liveValues(latestRightPacket, now, config.staleAfterNs) == null -> "One insole live. Connect both for gait analysis."
             quality == SyncQuality.SYNCING -> "Synchronizing device clocks"
             quality == SyncQuality.LOST -> "Synchronization lost"
             quality == SyncQuality.DEGRADED -> "Live data, synchronization degraded"
@@ -239,6 +266,10 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             mlWindowCount = inferenceCount,
             predictionFinal = predictionFinal,
             latestFrame = latestFrame,
+            leftLive = liveValues(latestLeftPacket, now, config.staleAfterNs),
+            rightLive = liveValues(latestRightPacket, now, config.staleAfterNs),
+            leftHistory = leftHistory.toList(),
+            rightHistory = rightHistory.toList(),
             message = message,
         )
         if (++uiTicks % 10 == 0) {
@@ -260,3 +291,4 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
         return device.copy(status = currentStatus, lastPacketAgeMs = ageMs)
     }
 }
+

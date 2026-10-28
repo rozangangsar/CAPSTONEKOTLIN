@@ -184,6 +184,7 @@ class DualInsoleSynchronizer(private val config: SyncConfig = SyncConfig()) {
             nextTimelineNs = null
         }
         clock.add(packet.deviceTimestampUs, packet.androidReceiveTimestampNs)
+        if (!packet.sensorDataValid) return emptyList()
         val mapped = MappedSensorSample(packet, clock.map(packet.deviceTimestampUs))
         buffer(packet.side).add(mapped)
         if (packet.side == InsoleSide.LEFT) lastLeftReceiveNs = packet.androidReceiveTimestampNs else lastRightReceiveNs = packet.androidReceiveTimestampNs

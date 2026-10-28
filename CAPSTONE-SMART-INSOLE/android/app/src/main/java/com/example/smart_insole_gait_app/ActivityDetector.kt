@@ -71,10 +71,7 @@ class ActivityDetector(private val config: ActivityDetectionConfig = ActivityDet
         val rightTransitions = pressureTransitions { it.rightPressure }
         val walkingEvidence = leftRange >= config.leftMinimumPressureRange && rightRange >= config.rightMinimumPressureRange &&
             leftTransitions >= config.minimumTransitionsPerSide && rightTransitions >= config.minimumTransitionsPerSide
-        // Current prototype has one clean LEFT FSR while unpopulated RIGHT ADC
-        // channels can oscillate. IMU/bilateral consensus replaces this gate
-        // when the final sensor set is installed.
-        val stoppedEvidence = leftRange <= config.stoppedPressureRange && leftTransitions == 0
+        val stoppedEvidence = maxOf(leftRange, rightRange) <= config.stoppedPressureRange && maxOf(leftTransitions, rightTransitions) == 0
         diagnostics = ActivityDiagnostics(leftRange, rightRange, leftTransitions, rightTransitions, validRatio)
 
         return when (state) {
