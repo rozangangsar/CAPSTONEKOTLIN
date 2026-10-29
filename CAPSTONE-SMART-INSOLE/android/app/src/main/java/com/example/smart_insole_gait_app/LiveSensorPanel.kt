@@ -19,6 +19,14 @@ import kotlin.math.max
     var processed by remember { mutableStateOf(true) }
     var paused by remember { mutableStateOf(false) }
     var frozen by remember { mutableStateOf<Pair<List<LiveSensorPoint>,List<LiveSensorPoint>>?>(null) }
+    fun displayedValues(packet: RawSensorPacket?, history: List<LiveSensorPoint>) = List(8) { i ->
+        if (packet == null || packet.sensorValidMask and (1 shl i) == 0) null
+        else if (processed) history.lastOrNull()?.filtered?.getOrNull(i)
+        else packet.sensorValues.getOrNull(i)?.toDouble()
+    }
+    val leftValues = displayedValues(pipeline.leftLive, pipeline.leftHistory)
+    val rightValues = displayedValues(pipeline.rightLive, pipeline.rightHistory)
+    val colorMaximum = heatmapMaximum(leftValues + rightValues)
     Column {
         Text("Distribusi respons",style=MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -29,12 +37,11 @@ import kotlin.math.max
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
             for(side in InsoleSide.values()) {
                 val packet=if(side==InsoleSide.LEFT)pipeline.leftLive else pipeline.rightLive
-                val history=if(side==InsoleSide.LEFT)pipeline.leftHistory else pipeline.rightHistory
-                val values=List(8) { i -> if(packet==null || packet.sensorValidMask and (1 shl i)==0) null else if(processed)history.lastOrNull()?.filtered?.getOrNull(i) else packet.sensorValues.getOrNull(i)?.toDouble() }
+                val values=if(side==InsoleSide.LEFT)leftValues else rightValues
                 Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                     Text(if(side==InsoleSide.LEFT)"Kaki kiri" else "Kaki kanan",style=MaterialTheme.typography.titleSmall)
                     Text(if(packet==null)"Menunggu" else if(packet.sensorValidMask==255)"Terhubung" else "${Integer.bitCount(packet.sensorValidMask)}/8 kanal valid",style=MaterialTheme.typography.labelSmall,color=if(packet==null)InsoleMuted else if(packet.sensorValidMask==255)InsoleTeal else InsoleError)
-                    Spacer(Modifier.height(8.dp));Footprint(side,values,selected)
+                    Spacer(Modifier.height(8.dp));Footprint(side,values,selected,colorMaximum)
                     Text(values[selected]?.let { "%.0f".format(it) } ?: "—",style=MaterialTheme.typography.titleLarge)
                     Text("counts",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
                 }
@@ -46,8 +53,9 @@ import kotlin.math.max
             Canvas(Modifier.padding(horizontal=10.dp).width(105.dp).height(5.dp)) {
                 drawRoundRect(Brush.horizontalGradient(listOf(Color(0xFFDCE9FC),InsoleBlue,Color(0xFF14969C))),cornerRadius=androidx.compose.ui.geometry.CornerRadius(5f,5f))
             }
-            Text("1200 counts",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
+            Text(if(colorMaximum>0.0)"%.1f counts".format(colorMaximum) else "Belum ada respons positif",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
         }
+        Text("Skala otomatis kedua kaki. Warna terpekat = respons tertinggi saat ini.",style=MaterialTheme.typography.bodySmall,color=InsoleMuted)
         HorizontalDivider(Modifier.padding(vertical=18.dp),color=Color(0xFFE3EBF6))
         Text("Kanal ${selected+1} · ${location(selected)}",style=MaterialTheme.typography.titleSmall)
         for(group in (0..7).toList().chunked(4))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -78,7 +86,7 @@ import kotlin.math.max
     }
 }
 
-@Composable private fun Footprint(side:InsoleSide,values:List<Double?>,selected:Int) {
+@Composable private fun Footprint(side:InsoleSide,values:List<Double?>,selected:Int,maximum:Double) {
     Canvas(Modifier.fillMaxWidth().height(255.dp).semantics { contentDescription="Heatmap ${if(side==InsoleSide.LEFT)"kiri" else "kanan"}. Nilai kanal ${selected+1}: ${values[selected]?.toInt() ?: "tidak tersedia"}. Semua nilai di bagian detail." }) {
         val w=size.width;val h=size.height
         fun x(v:Float)=w*if(side==InsoleSide.LEFT)v else 1f-v
@@ -92,9 +100,9 @@ import kotlin.math.max
         val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize=10.dp.toPx();textAlign=android.graphics.Paint.Align.CENTER }
         SensorLayout.positions.forEach { p ->
             val centre=Offset(x(p.x),h*p.y);val value=values[p.index]
-            val strength=(value?.div(1200)?.toFloat() ?: 0f).coerceIn(0f,1f)
+            val strength=heatmapStrength(value,maximum)
             val base=if(value==null)Color(0xFFB9C7D8) else if(strength>.75f)Color(0xFF14969C) else InsoleBlue
-            if(value!=null)drawCircle(Brush.radialGradient(listOf(base.copy(alpha=.12f+.7f*strength),base.copy(alpha=0f)),centre,26.dp.toPx()),26.dp.toPx(),centre)
+            if(strength>0f)drawCircle(Brush.radialGradient(listOf(base.copy(alpha=.82f*strength),base.copy(alpha=0f)),centre,26.dp.toPx()),26.dp.toPx(),centre)
             drawCircle(if(selected==p.index)InsoleBlue else InsoleSurface,11.dp.toPx(),centre)
             drawCircle(if(selected==p.index)InsoleBlue else Color(0xFFB8CDEB),11.dp.toPx(),centre,style=Stroke(1.dp.toPx()))
             paint.color=(if(selected==p.index)InsoleSurface else InsoleInk).toArgb()
