@@ -97,7 +97,7 @@ class MainActivity:ComponentActivity() {
             if(state.session.error!=null)item { Text(state.session.error!!,color=InsoleError,style=MaterialTheme.typography.bodyMedium) }
             when(state.selectedTab) {
                 AppTab.HOME -> {
-                    item { InsoleSection { LiveSensorPanel(state.pipeline) } }
+                    item { InsoleSection { ReplayPreview(state.pipeline,state.session.isRecording) } }
                     item {
                         Button(onClick={vm.selectTab(AppTab.SESSION)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
                             Text(if(state.session.isRecording)"Lihat rekaman aktif" else "Siapkan rekaman")

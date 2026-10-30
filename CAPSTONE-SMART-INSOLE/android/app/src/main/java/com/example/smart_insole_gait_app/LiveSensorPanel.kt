@@ -40,7 +40,7 @@ import kotlin.math.max
                 val values=if(side==InsoleSide.LEFT)leftValues else rightValues
                 Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                     Text(if(side==InsoleSide.LEFT)"Kaki kiri" else "Kaki kanan",style=MaterialTheme.typography.titleSmall)
-                    Text(if(packet==null)"Menunggu" else if(packet.sensorValidMask==255)"Terhubung" else "${Integer.bitCount(packet.sensorValidMask)}/8 kanal valid",style=MaterialTheme.typography.labelSmall,color=if(packet==null)InsoleMuted else if(packet.sensorValidMask==255)InsoleTeal else InsoleError)
+                    Text(if(packet==null)"Menunggu" else if(packet.deviceId=="Replay")"Replay CSV" else if(packet.sensorValidMask==255)"Terhubung" else "${Integer.bitCount(packet.sensorValidMask)}/8 kanal valid",style=MaterialTheme.typography.labelSmall,color=if(packet==null)InsoleMuted else if(packet.sensorValidMask==255)InsoleTeal else InsoleError)
                     Spacer(Modifier.height(8.dp));Footprint(side,values,selected,colorMaximum)
                     Text(values[selected]?.let { "%.0f".format(it) } ?: "—",style=MaterialTheme.typography.titleLarge)
                     Text("counts",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)

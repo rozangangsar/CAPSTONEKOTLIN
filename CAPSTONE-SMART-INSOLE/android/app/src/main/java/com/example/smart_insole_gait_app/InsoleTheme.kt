@@ -26,8 +26,8 @@ val InsoleSurface=Color(0xFFFBFDFF)
 val InsoleTeal=Color(0xFF117B75)
 val InsoleError=Color(0xFFB33435)
 @OptIn(ExperimentalTextApi::class)
-val InsoleDisplay=FontFamily(Font(R.font.fraunces, weight=FontWeight.Medium,
-    variationSettings=FontVariation.Settings(FontVariation.weight(500),FontVariation.Setting("opsz",32f))))
+val InsoleDisplay=FontFamily(Font(R.font.jakarta, weight=FontWeight.SemiBold,
+    variationSettings=FontVariation.Settings(FontVariation.weight(600))))
 @OptIn(ExperimentalTextApi::class)
 private val Jakarta=FontFamily(listOf(400,500,600,700).map { weight ->
     Font(R.font.jakarta,weight=FontWeight(weight),variationSettings=FontVariation.Settings(FontVariation.weight(weight)))

@@ -18,7 +18,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 enum class AppTab(val title: String, val label: String) {
-    HOME("Ruang akuisisi", "Sensor"), CALIBRATION("Persiapan sensor", "Kalibrasi"),
+    HOME("Live preview", "Sensor"), CALIBRATION("Persiapan sensor", "Kalibrasi"),
     SESSION("Rekam sesi", "Rekam"), DASHBOARD("Jejak tersimpan", "Hasil")
 }
 data class SessionRecorderState(
