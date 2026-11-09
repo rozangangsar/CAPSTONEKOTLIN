@@ -38,7 +38,7 @@ object BleProtocol {
         // Current 8-channel FDC firmware streams BMI160 registers 0x0C..17: gyro then accel.
         val imu = if (fsrCount == 8 && wireImu.size == 6) wireImu.drop(3) + wireImu.take(3) else wireImu
         return RawSensorPacket(deviceId, side, sequence, timestampUs, sensors,
-            if (flags and 0x04 != 0) emptyList() else imu, receiveNs, flags and 0x02 == 0,
+            if (!AcquisitionConfig.IMU_ENABLED || flags and 0x04 != 0) emptyList() else imu, receiveNs, flags and 0x02 == 0,
             if (flags and 0x02 == 0) 255 else if (flags and 0x18 != 0)
                 (if (flags and 0x08 == 0) 15 else 0) or (if (flags and 0x10 == 0) 240 else 0) else 0)
     }

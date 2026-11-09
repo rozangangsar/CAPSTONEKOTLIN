@@ -20,7 +20,7 @@ data class DerivedSensors(val response: List<Double?>, val filtered: List<Double
 data class ReceivedMeasurement(val packet: RawSensorPacket, val derived: DerivedSensors)
 
 /** BLE v1 has no FDC raw: tare the transmitted response, never claim raw/force calibration. */
-class SensorCalibration {
+class SensorCalibration(private val imuEnabled: Boolean = AcquisitionConfig.IMU_ENABLED) {
     private data class Capture(val kind: CalibrationKind, val startedNs: Long, val durationNs: Long,
         val targets: Map<InsoleSide, String>, val samples: MutableMap<InsoleSide, MutableList<List<Double>>>,
         val last: MutableMap<InsoleSide, Long>)
@@ -34,6 +34,7 @@ class SensorCalibration {
     private var message = "Tanpa beban untuk tekanan; diam untuk IMU."
 
     fun begin(kind: CalibrationKind, live: List<RawSensorPacket>, nowNs: Long, durationNs: Long = if (kind == CalibrationKind.PRESSURE) 10_000_000_000L else 3_000_000_000L) {
+        require(kind != CalibrationKind.IMU || imuEnabled) { "Kalibrasi IMU dinonaktifkan" }
         require(capture == null) { "Tunggu kalibrasi selesai" }
         require(live.isNotEmpty()) { "Hubungkan minimal satu insole" }
         require(live.all { nowNs - it.androidReceiveTimestampNs in 0..500_000_000L }) { "Data insole belum segar" }
@@ -88,7 +89,7 @@ class SensorCalibration {
         if (nowNs-current.startedNs < current.durationNs) return
         val replacements = mutableMapOf<InsoleSide, CalibrationProfile>()
         for ((side, rows) in current.samples) {
-            val minimum = maxOf(3, (current.durationNs/1e9*30*.7).toInt())
+            val minimum = maxOf(3, (current.durationNs/1e9*AcquisitionConfig.SAMPLING_RATE_HZ*.7).toInt())
             if (rows.size < minimum) { fail("Kalibrasi gagal: sampel kurang."); return }
             val mean = rows.first().indices.map { index -> rows.map { it[index] }.average() }
             val std = mean.indices.map { index -> sqrt(rows.map { (it[index]-mean[index])*(it[index]-mean[index]) }.average()) }
@@ -116,7 +117,9 @@ class SensorCalibration {
         val old = filters[packet.side]?.takeIf { packet.androidReceiveTimestampNs-it.timestampNs in 0..200_000_000L }
         val recent = old?.recent ?: List(8) { ArrayDeque<Double>() }
         val alpha = old?.let { 1-exp(-(packet.androidReceiveTimestampNs-it.timestampNs)/1e9/.06) } ?: 1.0
-        val filtered = values.mapIndexed { i, value ->
+        val filtered = values.mapIndexed { i, signedValue ->
+            val zeroBand = maxOf(2.0, 3*(profile?.noiseStd?.getOrNull(i) ?: 0.0))
+            val value = signedValue?.let { if(profile!=null && it<=zeroBand) 0.0 else it }
             if (value == null) { if (update) recent[i].clear(); null }
             else if (!update) old?.values?.getOrNull(i) ?: value
             else {

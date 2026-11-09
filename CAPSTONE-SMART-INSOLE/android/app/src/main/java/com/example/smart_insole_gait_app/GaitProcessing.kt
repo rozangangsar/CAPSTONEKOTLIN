@@ -16,7 +16,7 @@ class ContactStateDetector(private var profile: SensorThresholdProfile) {
 
     fun updateProfile(value: SensorThresholdProfile) {
         profile = value
-        active = BooleanArray(value.activationThresholds.size)
+        if(active.size!=value.activationThresholds.size)active = BooleanArray(value.activationThresholds.size)
     }
 
     fun detect(values: List<Double>): ContactState {
@@ -64,20 +64,21 @@ class GaitFsm(private val config: GaitFsmConfig = GaitFsmConfig()) {
             timestampNs - candidateSinceNs < config.minimumStateDurationNs) return null
 
         val previous = stableState
+        val event = transition(previous, candidate)
+        if (event != null && timestampNs - lastEventNs < config.eventRefractoryPeriodNs) return null
         stableState = candidate
-        val event = transition(previous, stableState) ?: return null
-        if (timestampNs - lastEventNs < config.eventRefractoryPeriodNs) return null
+        if(event == null)return null
         lastEventNs = timestampNs
         return event
     }
 
     private fun transition(from: ContactState, to: ContactState): GaitEvent? = when {
         from == ContactState.AIR && to in setOf(ContactState.HEEL_ONLY, ContactState.HEEL_MID) -> GaitEvent.HES
-        from == ContactState.HEEL_ONLY && to in setOf(ContactState.HEEL_MID, ContactState.FOOT_FLAT) -> GaitEvent.FOF
-        from == ContactState.FOOT_FLAT && to in setOf(ContactState.MID_FRONT, ContactState.FOREFOOT_ONLY, ContactState.TOE_ONLY) -> GaitEvent.HER
-        from in setOf(ContactState.TOE_ONLY, ContactState.FOREFOOT_ONLY) && to == ContactState.AIR -> GaitEvent.TOF
+        from in setOf(ContactState.HEEL_ONLY, ContactState.HEEL_MID) && to == ContactState.FOOT_FLAT -> GaitEvent.FOF
+        from in setOf(ContactState.HEEL_ONLY, ContactState.HEEL_MID, ContactState.FOOT_FLAT) && to in setOf(ContactState.MID_FRONT, ContactState.FOREFOOT_ONLY, ContactState.TOE_ONLY) -> GaitEvent.HER
+        from in setOf(ContactState.TOE_ONLY, ContactState.FOREFOOT_ONLY, ContactState.MID_FRONT) && to == ContactState.AIR -> GaitEvent.TOF
         from == ContactState.FOOT_FLAT && to in setOf(ContactState.AIR, ContactState.SWING_HEEL_BIAS) -> GaitEvent.TOF_WITHOUT_PUSH_OFF
-        from == ContactState.FOOT_FLAT && to == ContactState.HEEL_ONLY -> GaitEvent.STANCE_SHIFT_BACK
+        from == ContactState.FOOT_FLAT && to in setOf(ContactState.HEEL_ONLY, ContactState.HEEL_MID) -> GaitEvent.STANCE_SHIFT_BACK
         else -> null
     }
 }

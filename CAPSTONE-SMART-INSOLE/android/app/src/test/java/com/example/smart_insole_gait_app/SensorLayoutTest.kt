@@ -17,7 +17,7 @@ class SensorLayoutTest {
             assertEquals(ContactState.FOOT_FLAT, state(0, front))
         }
         assertEquals((0..7).toList(), SensorLayout.positions.map { it.index })
-        assertEquals("0x2B CH3", SensorLayout.positions[7].channel)
+        assertEquals("0x2A CH3", SensorLayout.positions[7].channel)
     }
 
     @Test fun aSingleFreshSideCanBeDisplayedAndStaleSamplesAreHidden() {

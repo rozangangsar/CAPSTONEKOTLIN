@@ -116,8 +116,14 @@ data class PipelineSnapshot(
     val message: String = "Menunggu insole",
 )
 
+object AcquisitionConfig {
+    const val IMU_ENABLED = true
+    const val SAMPLING_RATE_HZ = 50
+    const val SAMPLE_PERIOD_NS = 1_000_000_000L / SAMPLING_RATE_HZ
+}
+
 data class SyncConfig(
-    val samplePeriodNs: Long = 33_333_333L,
+    val samplePeriodNs: Long = AcquisitionConfig.SAMPLE_PERIOD_NS,
     val bufferCapacity: Int = 512,
     val maxInterpolationGapNs: Long = 45_000_000L,
     val maxNearestErrorNs: Long = 16_000_000L,

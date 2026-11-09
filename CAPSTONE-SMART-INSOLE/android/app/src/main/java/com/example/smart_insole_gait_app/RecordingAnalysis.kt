@@ -16,6 +16,7 @@ data class WindowPrediction(val endNs: Long, val prediction: Prediction)
 data class RecordingAnalysis(
     val folder: String, val prediction: Prediction = Prediction(), val windows: List<WindowPrediction> = emptyList(),
     val modelVersion: String = "", val purpose: String = "", val error: String? = null,
+    val findings: List<String> = emptyList(),
 )
 
 /** RFC-style quoted CSV including embedded newlines in the operator's notes/labels. */
@@ -81,11 +82,16 @@ class RecordedWindows(private val length: Int = 60, private val stride: Int = 15
 
 suspend fun analyzeRecording(context: Context, folder: File): RecordingAnalysis = withContext(Dispatchers.IO) {
     val metaFile=File(folder,"metadata.json")
-    require(JSONObject(metaFile.readText()).optString("status") == "complete") { "Rekaman belum tersimpan lengkap" }
+    val recordingMetadata = JSONObject(metaFile.readText())
+    require(recordingMetadata.optString("status") == "complete") { "Rekaman belum tersimpan lengkap" }
     val classifier=TfliteGaitClassifier(context)
     try {
         val metadata=classifier.metadata
-        val builder=RecordedWindows(metadata.inputLength,metadata.stride)
+        val recordingRate = recordingMetadata.optInt("samplingRateHz", metadata.samplingRate)
+        require(recordingRate in 1..200) { "Laju rekaman tidak valid" }
+        val windowLength = kotlin.math.round(metadata.inputLength.toDouble()*recordingRate/metadata.samplingRate).toInt()
+        val stride = kotlin.math.round(metadata.stride.toDouble()*recordingRate/metadata.samplingRate).toInt().coerceAtLeast(1)
+        val builder=RecordedWindows(windowLength,stride)
         val output=File(folder,"analysis-${UUID.randomUUID().toString().take(8)}").apply { check(mkdir()) }
         // shortcut: window results stay in RAM; page results for experiments exceeding device memory.
         val predictions=mutableListOf<WindowPrediction>()
@@ -106,7 +112,7 @@ suspend fun analyzeRecording(context: Context, folder: File): RecordingAnalysis 
                         val valid=get("left_valid")=="true" && get("right_valid")=="true"
                         val values=keys.map { get(it).toFloatOrNull() }
                         val window=builder.accept(timestamp, if (valid && values.all { it?.isFinite()==true }) values.map { it!! } else null) ?: continue
-                        val prediction=classifier.classify(GaitModelInput(metadata.samplingRate,metadata.channelNames,window))
+                        val prediction=classifier.classify(GaitModelInput(metadata.samplingRate,metadata.channelNames,adaptModelWindow(window,metadata.inputLength)))
                         predictions += WindowPrediction(timestamp,prediction)
                         writer.appendLine("$timestamp,${prediction.label},${prediction.abnormalProbability},${prediction.confidence},${prediction.inferenceLatencyMs}")
                     }
@@ -122,6 +128,8 @@ suspend fun analyzeRecording(context: Context, folder: File): RecordingAnalysis 
                 .put("label",result.prediction.label ?: JSONObject.NULL).put("abnormalProbability",average ?: JSONObject.NULL)
                 .put("windows",predictions.size).put("modelVersion",metadata.modelVersion).put("purpose",metadata.purpose)
                 .put("threshold",metadata.decisionThreshold)
+                .put("recordingSamplingRateHz",recordingRate).put("modelSamplingRateHz",metadata.samplingRate)
+                .put("recordingWindowLength",windowLength)
                 .put("weightsSha256",context.assets.open("gait_test_model.tflite").use { stream -> MessageDigest.getInstance("SHA-256").digest(stream.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) } })
                 .put("preprocessing","firmware_response; host calibration/filter excluded from legacy model")
                 .put("timeline",JSONArray().apply { predictions.forEach { put(JSONObject().put("endNs",it.endNs).put("abnormalProbability",it.prediction.abnormalProbability)) } }).toString(2))

@@ -28,7 +28,7 @@ import kotlin.math.max
     val rightValues = displayedValues(pipeline.rightLive, pipeline.rightHistory)
     val colorMaximum = heatmapMaximum(leftValues + rightValues)
     Column {
-        Text("Distribusi respons",style=MaterialTheme.typography.titleMedium)
+        Text("Distribusi Pijakan",style=MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilterChip(selected=processed,onClick={processed=true},label={Text("Diproses")})
             FilterChip(selected=!processed,onClick={processed=false},label={Text("Respons ESP")})
@@ -40,7 +40,7 @@ import kotlin.math.max
                 val values=if(side==InsoleSide.LEFT)leftValues else rightValues
                 Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                     Text(if(side==InsoleSide.LEFT)"Kaki kiri" else "Kaki kanan",style=MaterialTheme.typography.titleSmall)
-                    Text(if(packet==null)"Menunggu" else if(packet.deviceId=="Replay")"Replay CSV" else if(packet.sensorValidMask==255)"Terhubung" else "${Integer.bitCount(packet.sensorValidMask)}/8 kanal valid",style=MaterialTheme.typography.labelSmall,color=if(packet==null)InsoleMuted else if(packet.sensorValidMask==255)InsoleTeal else InsoleError)
+                    Text(if(packet==null)"Menunggu" else if(packet.deviceId=="Replay")"Terhubung" else if(packet.sensorValidMask==255)"Terhubung" else "${Integer.bitCount(packet.sensorValidMask)}/8 kanal valid",style=MaterialTheme.typography.labelSmall,color=if(packet==null)InsoleMuted else if(packet.sensorValidMask==255)InsoleTeal else InsoleError)
                     Spacer(Modifier.height(8.dp));Footprint(side,values,selected,colorMaximum)
                     Text(values[selected]?.let { "%.0f".format(it) } ?: "—",style=MaterialTheme.typography.titleLarge)
                     Text("counts",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
@@ -49,15 +49,15 @@ import kotlin.math.max
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-            Text("0",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
+            Text("Rendah",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
             Canvas(Modifier.padding(horizontal=10.dp).width(105.dp).height(5.dp)) {
                 drawRoundRect(Brush.horizontalGradient(listOf(Color(0xFFDCE9FC),InsoleBlue,Color(0xFF14969C))),cornerRadius=androidx.compose.ui.geometry.CornerRadius(5f,5f))
             }
-            Text(if(colorMaximum>0.0)"%.1f counts".format(colorMaximum) else "Belum ada respons positif",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
+            Text("Tinggi",style=MaterialTheme.typography.labelSmall,color=InsoleMuted)
         }
-        Text("Skala otomatis kedua kaki. Warna terpekat = respons tertinggi saat ini.",style=MaterialTheme.typography.bodySmall,color=InsoleMuted)
         HorizontalDivider(Modifier.padding(vertical=18.dp),color=Color(0xFFE3EBF6))
-        Text("Kanal ${selected+1} · ${location(selected)}",style=MaterialTheme.typography.titleSmall)
+        Text("Kanal ${selected+1} · ${location(selected)}",style=MaterialTheme.typography.titleSmall,modifier=Modifier.offset(y=(-4).dp))
+        Spacer(Modifier.height(4.dp))
         for(group in (0..7).toList().chunked(4))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             group.forEach { i -> FilterChip(selected=selected==i,onClick={selected=i},label={Text("${i+1}")},modifier=Modifier.weight(1f).heightIn(min=48.dp)) }
         }
@@ -71,7 +71,7 @@ import kotlin.math.max
         val right=if(paused)frozen?.second.orEmpty() else if(pipeline.rightLive==null)emptyList() else pipeline.rightHistory
         TrendChart(left,right,selected,processed)
         if(pipeline.leftLive==null&&pipeline.rightLive==null)Text("Grafik muncul saat insole mengirim data.",style=MaterialTheme.typography.bodySmall,color=InsoleMuted)
-        Disclosure("Nilai sensor & IMU") {
+        Disclosure("Nilai sensor") {
             SensorLayout.positions.forEach { p ->
                 val values=listOf(pipeline.leftLive to pipeline.leftHistory,pipeline.rightLive to pipeline.rightHistory).map { (packet,history) ->
                     if(packet==null||packet.sensorValidMask and (1 shl p.index)==0)"—" else
@@ -79,7 +79,7 @@ import kotlin.math.max
                 }
                 StatusLine("${p.index+1} · ${p.channel}","${values[0]} / ${values[1]}")
             }
-            for((name,packet) in listOf("Kiri" to pipeline.leftLive,"Kanan" to pipeline.rightLive)) {
+            if(AcquisitionConfig.IMU_ENABLED)for((name,packet) in listOf("Kiri" to pipeline.leftLive,"Kanan" to pipeline.rightLive)) {
                 Text("IMU $name: "+(packet?.imuValues?.takeIf { it.size==6 }?.let { "accel ${it.take(3).joinToString()} / gyro ${it.drop(3).joinToString()}" } ?: "belum ada data valid"),style=MaterialTheme.typography.bodySmall)
             }
         }
