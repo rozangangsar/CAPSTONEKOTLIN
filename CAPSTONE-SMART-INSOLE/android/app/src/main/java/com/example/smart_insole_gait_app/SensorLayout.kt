@@ -19,7 +19,7 @@ object SensorLayout {
     val forefoot = setOf(2, 4, 5, 6)
 }
 
-data class LiveSensorPoint(val timestampNs: Long, val values: List<Int>)
+data class LiveSensorPoint(val timestampNs: Long, val values: List<Int>, val filtered: List<Double?> = emptyList())
 
 fun liveValues(packet: RawSensorPacket?, nowNs: Long, staleAfterNs: Long): RawSensorPacket? =
     packet?.takeIf { nowNs - it.androidReceiveTimestampNs in 0..staleAfterNs }
