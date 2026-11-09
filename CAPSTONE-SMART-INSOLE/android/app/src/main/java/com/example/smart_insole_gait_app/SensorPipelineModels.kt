@@ -3,6 +3,7 @@ package com.example.smart_insole_gait_app
 enum class InsoleSide { LEFT, RIGHT }
 enum class ConnectionStatus { DISCONNECTED, SCANNING, CONNECTING, DISCOVERING, CONNECTED, STALE }
 enum class SyncQuality { SYNCING, GOOD, DEGRADED, LOST }
+enum class ActivityState { IDLE, WAITING_FOR_WALKING, WALKING, WALKING_STOPPED, UNKNOWN }
 enum class ContactState { AIR, HEEL_ONLY, HEEL_MID, FOOT_FLAT, MID_FRONT, FOREFOOT_ONLY, TOE_ONLY, SWING_HEEL_BIAS }
 enum class GaitEvent { HES, FOF, HER, TOF, TOF_WITHOUT_PUSH_OFF, STANCE_SHIFT_BACK }
 enum class ModelStatus { NOT_INSTALLED, TEST_MODEL, READY, ERROR }
@@ -15,6 +16,8 @@ data class RawSensorPacket(
     val sensorValues: List<Int>,
     val imuValues: List<Int>,
     val androidReceiveTimestampNs: Long,
+    val sensorDataValid: Boolean = true,
+    val sensorValidMask: Int = if (sensorDataValid) 255 else 0,
 )
 
 data class MappedSensorSample(
@@ -43,6 +46,9 @@ data class ProcessedSynchronizedFrame(
     val rightEvent: GaitEvent?,
     val leftCycleId: Int,
     val rightCycleId: Int,
+    val activityState: ActivityState,
+    val usedForMl: Boolean,
+    val prediction: Prediction,
 )
 
 data class DeviceStatistics(
@@ -84,6 +90,7 @@ data class Prediction(
     val label: String? = null,
     val confidence: Double? = null,
     val inferenceLatencyMs: Double? = null,
+    val abnormalProbability: Double? = null,
 )
 
 data class PipelineSnapshot(
@@ -96,15 +103,23 @@ data class PipelineSnapshot(
     val metrics: GaitMetrics = GaitMetrics(),
     val modelStatus: ModelStatus = ModelStatus.NOT_INSTALLED,
     val prediction: Prediction = Prediction(),
+    val activityState: ActivityState = ActivityState.IDLE,
+    val analysisActive: Boolean = false,
+    val mlWindowCount: Int = 0,
+    val predictionFinal: Boolean = false,
     val latestFrame: SynchronizedFrame? = null,
+    val leftLive: RawSensorPacket? = null,
+    val rightLive: RawSensorPacket? = null,
+    val leftHistory: List<LiveSensorPoint> = emptyList(),
+    val rightHistory: List<LiveSensorPoint> = emptyList(),
     val message: String = "NO LIVE SENSOR DATA",
 )
 
 data class SyncConfig(
-    val samplePeriodNs: Long = 10_000_000L,
+    val samplePeriodNs: Long = 33_333_333L,
     val bufferCapacity: Int = 512,
-    val maxInterpolationGapNs: Long = 20_000_000L,
-    val maxNearestErrorNs: Long = 7_000_000L,
+    val maxInterpolationGapNs: Long = 45_000_000L,
+    val maxNearestErrorNs: Long = 16_000_000L,
     val staleAfterNs: Long = 750_000_000L,
     val goodResidualMs: Double = 4.0,
     val degradedResidualMs: Double = 12.0,
@@ -130,6 +145,19 @@ data class GaitFsmConfig(
     val filterAlpha: Double = 0.35,
 )
 
+data class ActivityDetectionConfig(
+    val windowNs: Long = 1_000_000_000L,
+    val walkingStableNs: Long = 300_000_000L,
+    val stoppedStableNs: Long = 1_000_000_000L,
+    val leftMinimumPressureRange: Double = 40.0,
+    val rightMinimumPressureRange: Double = 80.0,
+    val stoppedPressureRange: Double = 35.0,
+    val minimumTransitionsPerSide: Int = 2,
+    val minimumValidFrameRatio: Double = 0.90,
+    val leftSensorIndices: Set<Int> = (0..7).toSet(),
+    val rightSensorIndices: Set<Int> = (0..7).toSet(),
+)
+
 data class GaitModelInput(
     val samplingRateHz: Int,
     val channelNames: List<String>,
@@ -148,4 +176,5 @@ data class ModelMetadata(
     val normalizationStd: List<Float>,
     val classNames: List<String>,
     val decisionThreshold: Float,
+    val networkInputLength: Int = inputLength,
 )

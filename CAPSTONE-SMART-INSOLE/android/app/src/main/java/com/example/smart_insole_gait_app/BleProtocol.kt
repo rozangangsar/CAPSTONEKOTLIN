@@ -34,8 +34,13 @@ object BleProtocol {
         val sequence = buffer.int.toLong() and 0xffff_ffffL
         val timestampUs = buffer.long
         val sensors = List(fsrCount) { buffer.short.toInt() and 0xffff }
-        val imu = if (flags and FLAG_IMU != 0) List(6) { buffer.short.toInt() } else emptyList()
-        return RawSensorPacket(deviceId, side, sequence, timestampUs, sensors, imu, receiveNs)
+        val wireImu = if (flags and FLAG_IMU != 0) List(6) { buffer.short.toInt() } else emptyList()
+        // Current 8-channel FDC firmware streams BMI160 registers 0x0C..17: gyro then accel.
+        val imu = if (fsrCount == 8 && wireImu.size == 6) wireImu.drop(3) + wireImu.take(3) else wireImu
+        return RawSensorPacket(deviceId, side, sequence, timestampUs, sensors,
+            if (flags and 0x04 != 0) emptyList() else imu, receiveNs, flags and 0x02 == 0,
+            if (flags and 0x02 == 0) 255 else if (flags and 0x18 != 0)
+                (if (flags and 0x08 == 0) 15 else 0) or (if (flags and 0x10 == 0) 240 else 0) else 0)
     }
 
     fun syncRequest(requestId: Int): ByteArray = ByteBuffer.allocate(4)
