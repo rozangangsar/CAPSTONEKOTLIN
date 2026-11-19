@@ -4,7 +4,7 @@ enum class InsoleSide { LEFT, RIGHT }
 enum class ConnectionStatus { DISCONNECTED, SCANNING, CONNECTING, DISCOVERING, CONNECTED, STALE }
 enum class SyncQuality { SYNCING, GOOD, DEGRADED, LOST }
 enum class ActivityState { IDLE, WAITING_FOR_WALKING, WALKING, WALKING_STOPPED, UNKNOWN }
-enum class ContactState { AIR, HEEL_ONLY, HEEL_MID, FOOT_FLAT, MID_FRONT, FOREFOOT_ONLY, TOE_ONLY, SWING_HEEL_BIAS }
+enum class ContactState { AIR, HEEL_ONLY, HEEL_MID, FOOT_FLAT, MID_FRONT, FOREFOOT_ONLY, TOE_ONLY, OTHER_CONTACT, SWING_HEEL_BIAS }
 enum class GaitEvent { HES, FOF, HER, TOF, TOF_WITHOUT_PUSH_OFF, STANCE_SHIFT_BACK }
 enum class ModelStatus { NOT_INSTALLED, TEST_MODEL, READY, ERROR }
 
@@ -118,6 +118,7 @@ data class PipelineSnapshot(
 
 object AcquisitionConfig {
     const val IMU_ENABLED = true
+    const val IMU_CAPTURE_ENABLED = false // Temporarily disable IMU acquisition while preserving UI.
     const val SAMPLING_RATE_HZ = 50
     const val SAMPLE_PERIOD_NS = 1_000_000_000L / SAMPLING_RATE_HZ
 }

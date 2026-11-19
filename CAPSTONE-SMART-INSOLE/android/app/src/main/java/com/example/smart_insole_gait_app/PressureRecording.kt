@@ -14,6 +14,15 @@ fun loadPressureRecording(folder: File): List<PressureSample> {
     val meta = JSONObject(File(folder,"metadata.json").readText())
     require(meta.optString("status")=="complete") { "Rekaman belum tersimpan lengkap" }
     require(meta.optInt("samplingRateHz",50)==50) { "Model membutuhkan rekaman 50 Hz" }
+    val packetFile = File(folder,"received_packets.csv")
+    val masks = if (packetFile.exists()) packetFile.bufferedReader().use { input ->
+        val records = csvRows(input).iterator()
+        val h = records.next()
+        val positions = listOf("side", "sequence", "device_timestamp_us", "sensor_valid_mask").map(h::indexOf)
+        if (positions.any { it < 0 }) null else records.asSequence().associate { row ->
+            Triple(row[positions[0]],row[positions[1]],row[positions[2]]) to row[positions[3]].toInt()
+        }
+    } else null
     return File(folder,"synchronized_frames.csv").bufferedReader().use { reader ->
         val rows = csvRows(reader).iterator()
         require(rows.hasNext()) { "CSV kosong" }
@@ -29,7 +38,11 @@ fun loadPressureRecording(folder: File): List<PressureSample> {
             val row = rows.next()
             require(row.size==header.size && result.size<200_000) { "CSV tidak valid atau terlalu besar" }
             val values = columns.map { row[it].toFloatOrNull() }
-            val valid = row[leftValid]=="true" && row[rightValid]=="true" && values.all { it?.isFinite()==true }
+            val covered = masks == null || listOf("left" to 255,"right" to 223).all { (side, required) ->
+                val key = Triple(side.uppercase(),row[header.indexOf(side+"_sequence")],row[header.indexOf(side+"_device_timestamp_us")])
+                ((masks[key] ?: 0) and required) == required
+            }
+            val valid = covered && row[leftValid]=="true" && row[rightValid]=="true" && values.all { it?.isFinite()==true }
             result += PressureSample(row[timestamp].toLong(),if(valid)values.map { it!! } else null)
         }
         require(result.isNotEmpty()) { "CSV kosong" }
@@ -38,8 +51,8 @@ fun loadPressureRecording(folder: File): List<PressureSample> {
 }
 
 suspend fun analyzePressureRecording(context: Context, folder: File): RecordingAnalysis = withContext(Dispatchers.Default) {
-    val samples = repairPressureGaps(loadPressureRecording(folder))
-    val model = PressureCnn.fromJson(context.assets.open("pressure16.json").bufferedReader().use { it.readText() })
+    val samples = loadPressureRecording(folder)
+    val model = PressureCnn.fromJson(context.assets.open("pressure15.json").bufferedReader().use { it.readText() })
     val windows = pressureWindows(samples)
     val predictions = windows.map { window ->
         coroutineContext.ensureActive()
@@ -73,7 +86,7 @@ suspend fun analyzePressureRecording(context: Context, folder: File): RecordingA
         val output=File(folder,"analysis-${UUID.randomUUID().toString().take(8)}").apply { check(mkdir()) }
         File(output,"result.json").writeText(JSONObject().put("modelVersion",model.version).put("status",if(mean==null)"insufficient_data" else "complete")
             .put("label",prediction.label?:JSONObject.NULL).put("abnormalProbability",mean?:JSONObject.NULL).put("windows",predictions.size)
-            .put("interpolatedFrames",repaired).put("findings",JSONArray(findings)).put("channels",16).put("samplingRate",50).toString(2))
+            .put("interpolatedFrames",repaired).put("findings",JSONArray(findings)).put("channels",15).put("samplingRate",50).toString(2))
         File(output,"predictions.csv").bufferedWriter().use { writer ->
             writer.appendLine("window_end_ns,prediction,abnormal_probability,confidence,inference_ms")
             predictions.forEach { writer.appendLine("${it.endNs},${it.prediction.label},${it.prediction.abnormalProbability},${it.prediction.confidence},${it.prediction.inferenceLatencyMs}") }
