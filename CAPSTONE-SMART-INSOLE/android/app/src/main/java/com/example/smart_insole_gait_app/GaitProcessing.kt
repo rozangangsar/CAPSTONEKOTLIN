@@ -11,7 +11,7 @@ class SignalPreprocessor(private val alpha: Double) {
     }
 }
 
-class ContactStateDetector(private var profile: SensorThresholdProfile) {
+class ContactStateDetector(private var profile: SensorThresholdProfile, private val side: InsoleSide = InsoleSide.LEFT) {
     private var active = BooleanArray(profile.activationThresholds.size)
 
     fun updateProfile(value: SensorThresholdProfile) {
@@ -25,6 +25,18 @@ class ContactStateDetector(private var profile: SensorThresholdProfile) {
             val on = profile.activationThresholds.getOrElse(index) { 120.0 }
             val off = profile.deactivationThresholds.getOrElse(index) { 80.0 }
             active[index] = if (active[index]) values[index] > off else values[index] > on
+        }
+        if (active.size == 8) {
+            val heel = active[0]
+            val front = active[2] && active[4] && (side == InsoleSide.RIGHT || active[5])
+            val partial = active[2] || active[4] || (side == InsoleSide.LEFT && active[5])
+            return when {
+                heel && front -> ContactState.FOOT_FLAT
+                heel -> ContactState.HEEL_ONLY
+                front -> ContactState.FOREFOOT_ONLY
+                partial -> ContactState.OTHER_CONTACT
+                else -> ContactState.AIR
+            }
         }
         val heel = if (active.size >= 8) SensorLayout.heel.any { active[it] } else active.getOrElse(0) { false }
         val mid = if (active.size >= 8) SensorLayout.midfoot.any { active[it] } else active.getOrElse(1) { false }
@@ -139,7 +151,7 @@ class SideGaitProcessor(
     config: GaitFsmConfig = GaitFsmConfig(),
 ) {
     private val filter = SignalPreprocessor(config.filterAlpha)
-    private val detector = ContactStateDetector(thresholdProfile)
+    private val detector = ContactStateDetector(thresholdProfile, side)
     private val fsm = GaitFsm(config)
     private val segmenter = GaitCycleSegmenter(side)
 
