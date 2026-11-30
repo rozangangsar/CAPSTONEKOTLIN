@@ -22,10 +22,10 @@ class PipelineInstrumentation:Instrumentation() {
             runBlocking {
                 folder=recorder.start(RecordingMetadata("DEMO-APKTEST","synthetic-${System.nanoTime()}","SIMULATED-walking","Synthetic instrumentation check, not research"))
                 repeat(300) { index ->
-                    val timestamp=1_000_000_000L+index*33_333_333L
+                    val timestamp=1_000_000_000L+index*AcquisitionConfig.SAMPLE_PERIOD_NS
                     val packets=InsoleSide.values().mapIndexed { side,foot ->
-                        val response=(100+800*max(0.0,sin(index/30.0*2*PI+side*PI))).toInt()
-                        RawSensorPacket("demo-${foot.name}",foot,index.toLong(),index*33_333L,List(8){response},listOf(0,0,16384,0,0,0),timestamp)
+                        val response=(100+800*max(0.0,sin(index/AcquisitionConfig.SAMPLING_RATE_HZ.toDouble()*2*PI+side*PI))).toInt()
+                        RawSensorPacket("demo-${foot.name}",foot,index.toLong(),index*(AcquisitionConfig.SAMPLE_PERIOD_NS/1000),List(8){response},emptyList(),timestamp)
                     }
                     packets.forEach { recorder.appendPacket(it) }
                     recorder.append(ProcessedSynchronizedFrame(SynchronizedFrame(timestamp,
@@ -38,17 +38,45 @@ class PipelineInstrumentation:Instrumentation() {
                     check(first[header.indexOf("ground_truth_label")].isEmpty())
                     check(first[header.indexOf("activity_label")]=="SIMULATED-walking")
                     check(first[header.indexOf("cal1")].isEmpty())
+                    check(first[header.indexOf("imu_ax")].isEmpty())
                 }
-                val result=analyzeRecording(targetContext,folder!!)
+                val sessionMeta=JSONObject(File(folder,"metadata.json").readText())
+                check(sessionMeta.getInt("sourceSamplingRateHz")==50)
+                check(sessionMeta.getInt("samplingRateHz")==50)
+                check(File(folder,"received_packets.csv").readLines().size==601)
+                val frames=csvRows(File(folder,"synchronized_frames.csv").reader()).drop(1).toList()
+                check(frames.size==300)
+                check(frames.zipWithNext().all { (a,b) -> b[0].toLong()-a[0].toLong()==20_000_000L })
+                val result=analyzePressureRecording(targetContext,folder!!)
                 check(result.windows.isNotEmpty()) { "No valid walking windows" }
                 check(result.prediction.label in listOf("NORMAL","ABNORMAL"))
                 check(result.prediction.abnormalProbability!! in 0.0..1.0)
                 check(JSONObject(File(folder,"metadata.json").readText()).getString("status")=="complete")
                 val saved=folder!!.listFiles()!!.filter { it.isDirectory }.flatMap { it.listFiles().orEmpty().toList() }
                 check(saved.any { it.name=="result.json" })
-                report.putString("stream","PASS: real TFLite, ${result.windows.size} windows, ${result.prediction.label}")
+                report.putString("stream","PASS: pressure-only CNN, ${result.windows.size} windows, ${result.prediction.label}")
             }
-            if(!captureScreens) { finish(android.app.Activity.RESULT_OK,report);return }
+            runBlocking {
+                for((name,expected) in listOf("normal.zip" to "NORMAL","abnormal.zip" to "ABNORMAL")) {
+                    val testFolder=File(targetContext.cacheDir,"pressure-test-${System.nanoTime()}").apply { mkdirs() }
+                    try {
+                        java.util.zip.ZipInputStream(context.assets.open(name)).use { zip ->
+                            var entry=zip.nextEntry
+                            while(entry!=null){
+                                val filename=entry.name.substringAfterLast('/')
+                                if(filename in listOf("metadata.json","synchronized_frames.csv"))File(testFolder,filename).outputStream().use { zip.copyTo(it) }
+                                zip.closeEntry();entry=zip.nextEntry
+                            }
+                        }
+                        val result=analyzePressureRecording(targetContext,testFolder)
+                        check(result.prediction.label==expected) { "Unexpected prediction for $name: ${result.prediction}" }
+                        check(result.windows.size==if(expected=="NORMAL")55 else 70)
+                        check(result.findings.isNotEmpty())
+                        report.putString(name,"PASS ${result.prediction.label} ${result.prediction.confidence} ${result.windows.size} windows")
+                    } finally { testFolder.deleteRecursively() }
+                }
+            }
+            if(!captureScreens) { folder?.takeIf { it.name.startsWith("synthetic-") }?.deleteRecursively(); finish(android.app.Activity.RESULT_OK,report);return }
             startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             waitForIdleSync()
             uiAutomation.serviceInfo=uiAutomation.serviceInfo.apply {

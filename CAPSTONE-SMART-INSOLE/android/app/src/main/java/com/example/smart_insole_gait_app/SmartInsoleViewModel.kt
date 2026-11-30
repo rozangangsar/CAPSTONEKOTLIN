@@ -33,6 +33,7 @@ data class SmartInsoleUiState(
     val selectedTab: AppTab = AppTab.HOME, val pipeline: PipelineSnapshot = PipelineSnapshot(),
     val session: SessionRecorderState = SessionRecorderState(), val datasets: List<SavedDataset> = emptyList(),
     val analysis: RecordingAnalysis? = null,
+    val replayFolder: String? = null, val replayPlaying: Boolean = false,
 )
 
 class SmartInsoleViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,12 +43,14 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     val state = mutableState.asStateFlow()
     private var ticker: Job? = null
     private var operation: Job? = null
+    private var replayJob: Job? = null
+    private var liveSnapshot = PipelineSnapshot()
     init {
         repository.onPacket = { measurement ->
             if(state.value.session.isRecording) persist { recorder.appendPacket(measurement.packet,measurement.derived) }
         }
         repository.onFrame = { frame -> if(state.value.session.isRecording) persist { recorder.append(frame) } }
-        viewModelScope.launch { repository.snapshot.collect { snapshot -> mutableState.update { it.copy(pipeline=snapshot) } } }
+        viewModelScope.launch { repository.snapshot.collect { snapshot -> liveSnapshot=snapshot; if(state.value.replayFolder==null)mutableState.update { it.copy(pipeline=snapshot) } } }
         repository.start()
         refreshDatasets()
     }
@@ -57,11 +60,12 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     fun setLabel(value:String) { if(!state.value.session.isRecording) update { copy(label=value.take(64),error=null) } }
     fun setNotes(value:String) { if(!state.value.session.isRecording) update { copy(notes=value.take(2000),error=null) } }
     fun startCalibration(kind: CalibrationKind) {
-        if(state.value.session.let { it.isRecording || it.isSaving || it.isAnalyzing }) return
+        if(state.value.replayFolder!=null || state.value.session.let { it.isRecording || it.isSaving || it.isAnalyzing }) return
         update { copy(error=null) }
         runCatching { repository.startCalibration(kind) }.onFailure { error -> update { copy(error=error.message) } }
     }
     fun toggleRecording() {
+        if(state.value.replayFolder!=null)return
         if(state.value.session.let { it.isSaving || it.isAnalyzing } || state.value.pipeline.calibration.active!=null) return
         if(state.value.session.isRecording) stopRecording() else startRecording()
     }
@@ -110,6 +114,57 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
             refreshDatasets()
         }
     }
+    fun replayDataset(path: String) {
+        if(state.value.session.let { it.isRecording || it.isSaving || it.isAnalyzing })return
+        replayJob?.cancel()
+        replayJob=viewModelScope.launch {
+            try {
+                val folder=savedFolder(path)
+                val frames=withContext(Dispatchers.IO) {
+                    val file=File(folder,"synchronized_frames.csv")
+                    require(file.length()<=30*1024*1024) { "Batas CSV 30 MB" }
+                    parseReplay(file.readText())
+                }
+                val metadata=JSONObject(withContext(Dispatchers.IO){File(folder,"metadata.json").readText()})
+                val baseline=metadata.optJSONObject("calibration")?.optJSONObject("pressure")
+                val histories=listOf(ArrayDeque<LiveSensorPoint>(),ArrayDeque<LiveSensorPoint>())
+                val gait=listOf(AdaptivePressureGait(InsoleSide.LEFT),AdaptivePressureGait(InsoleSide.RIGHT))
+                val gaitStates=mutableListOf(GaitSideState(),GaitSideState())
+                mutableState.update { it.copy(replayFolder=path,replayPlaying=true,selectedTab=AppTab.HOME,analysis=null) }
+                var previousTimestamp:Long?=null
+                for((index,frame) in frames.withIndex()) {
+                    ensureActive()
+                    while(!state.value.replayPlaying)delay(50)
+                    val timestamp=frame.latestFrame!!.timestampNs
+                    previousTimestamp?.let { delay(((timestamp-it)/1_000_000).coerceIn(1,1000)) }
+                    previousTimestamp=timestamp
+                    for((side,packet) in listOf(frame.leftLive,frame.rightLive).withIndex()) {
+                        val profile=baseline?.optJSONObject(InsoleSide.values()[side].name)?.optJSONArray("baseline")
+                        val response=packet?.sensorValues?.mapIndexed { c,v -> v-(profile?.optDouble(c)?:0.0) }
+                        val result=gait[side].process(timestamp,response)
+                        gaitStates[side]=gaitStates[side].copy(contactState=result.state,lastEvent=result.event?:gaitStates[side].lastEvent,cycleCount=gaitStates[side].cycleCount+if(result.completedCycle!=null)1 else 0)
+                        histories[side].addLast(LiveSensorPoint(timestamp,packet?.sensorValues?:List(8){-1},response?.map { maxOf(0.0,it) }?:List(8){null}))
+                        while(histories[side].size>500)histories[side].removeFirst()
+                    }
+                    if(index%5==0 || index==frames.lastIndex)mutableState.update { it.copy(pipeline=frame.copy(
+                        leftHistory=histories[0].toList(),rightHistory=histories[1].toList(),
+                        leftGait=gaitStates[0],rightGait=gaitStates[1],message="Terhubung")) }
+                }
+                mutableState.update { it.copy(replayPlaying=false) }
+            } catch(error:CancellationException){throw error}
+            catch(error:Exception){stopReplay();update { copy(error=error.message) }}
+        }
+    }
+    fun toggleReplay(){
+        val path=state.value.replayFolder ?: return
+        if(replayJob?.isActive!=true)replayDataset(path)
+        else mutableState.update { it.copy(replayPlaying=!it.replayPlaying) }
+    }
+    fun stopReplay(){
+        replayJob?.cancel();replayJob=null
+        mutableState.update { it.copy(replayFolder=null,replayPlaying=false,pipeline=liveSnapshot) }
+    }
+
     fun analyzeDataset(path:String) {
         if(state.value.session.let { it.isRecording||it.isSaving||it.isAnalyzing }) return
         operation=viewModelScope.launch {
@@ -117,10 +172,11 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
     private suspend fun runAnalysis(folder:File) {
+        mutableState.update { it.copy(replayPlaying=false) }
         update { copy(isAnalyzing=true,error=null) }
         mutableState.update { it.copy(selectedTab=AppTab.DASHBOARD,analysis=null) }
         try {
-            val result=analyzeRecording(getApplication(),folder)
+            val result=analyzePressureRecording(getApplication(),folder)
             mutableState.update { it.copy(analysis=result,session=it.session.copy(isAnalyzing=false)) }
         } catch(error:CancellationException) { throw error }
         catch(error:Exception) { update { copy(isAnalyzing=false,error="CSV tersimpan; analisis belum berhasil: ${error.message}") } }
@@ -173,7 +229,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     }
     private fun update(change: SessionRecorderState.()->SessionRecorderState) { mutableState.update { it.copy(session=it.session.change()) } }
     override fun onCleared() {
-        ticker?.cancel(); repository.stop()
+        ticker?.cancel(); replayJob?.cancel(); repository.stop()
         // Closing the UI never labels an interrupted recording complete.
         runBlocking(Dispatchers.IO) { runCatching { recorder.stop("interrupted") } }
         super.onCleared()

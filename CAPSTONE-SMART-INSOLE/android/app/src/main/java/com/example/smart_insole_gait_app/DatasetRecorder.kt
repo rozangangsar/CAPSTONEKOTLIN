@@ -59,12 +59,20 @@ class DatasetRecorder(private val context: Context) {
                 .put("calibration", calibrationJson(value.calibration))
                 .put("hostProcessing", "BLE response tare; median3 + EMA tau0.06s; gyro bias only; raw FDC unavailable")
                 .put("startedAt", Instant.now().toString()).put("protocolVersion", BleProtocol.VERSION)
-                .put("sourceSamplingRateHz", 30).put("samplingRateHz", 30)
+                .put("sourceSamplingRateHz", AcquisitionConfig.SAMPLING_RATE_HZ)
+                .put("samplingRateHz", AcquisitionConfig.SAMPLING_RATE_HZ)
+                .put("samplePeriodNs", AcquisitionConfig.SAMPLE_PERIOD_NS)
+                .put("sourceSamplingRateKind", "nominal firmware rate; use device timestamps to measure actual rate")
                 .put("imuOrder", "ax,ay,az,gx,gy,gz")
                 .put("recordingMode", "received packets per available foot; bilateral frames only when synchronized")
                 .put("pressureTransform", "clamp((ESP_boot_unloaded_baseline - FDC_raw)/2000,0,65535)")
                 .put("amplitudeFlagsAvailable", false)
-                .put("modelInput", "60x28 at30Hz bilateral; legacy network adapter60to200; no fabricated missing side")
+                .put("modelInput", "100x15 at50Hz bilateral; per-window mean subtraction; scale2000; capstone-pressure15-heldout-rozan")
+                .put("sensorCountPerFoot", 8)
+                .put("imuEnabled", AcquisitionConfig.IMU_ENABLED && AcquisitionConfig.IMU_CAPTURE_ENABLED)
+                .put("calibrationDisplay", "fixed channel tare; zero floor within 3 noise standard deviations")
+                .put("physicalToPacketOrder", "0x2B CH0..3,0x2A CH0..3")
+                .put("source", "BLE hardware")
                 .put("sensorUnits", "ESP baseline-adjusted counts; not calibrated pressure")
                 .put("sensorLayout", JSONArray().apply { SensorLayout.positions.forEach { p ->
                     put(JSONObject().put("index", p.index).put("legacyColumn", "fsr${p.index + 1}")
@@ -97,11 +105,11 @@ class DatasetRecorder(private val context: Context) {
             val output = packetWriter ?: return@withLock
             val meta = metadata ?: return@withLock
             output.appendLine((listOf(packet.androidReceiveTimestampNs.toString(), packet.side.name, packet.sequence.toString(), packet.deviceTimestampUs.toString()) +
-                padded(packet.sensorValues, 8) + padded(packet.imuValues, 6) + listOf(escape(meta.label.takeIf { it in listOf("NORMAL","ABNORMAL") }.orEmpty()), packet.sensorDataValid.toString(),packet.sensorValidMask.toString(),escape(packet.deviceId)) +
+                padded(packet.sensorValues, 8) + padded(packet.imuValues.takeIf { AcquisitionConfig.IMU_CAPTURE_ENABLED }, 6) + listOf(escape(meta.label.takeIf { it in listOf("NORMAL","ABNORMAL") }.orEmpty()), packet.sensorDataValid.toString(),packet.sensorValidMask.toString(),escape(packet.deviceId)) +
                 List(8) { derived?.takeIf { it.pressureCalibrated }?.response?.getOrNull(it)?.toString().orEmpty() } +
                 List(8) { derived?.filtered?.getOrNull(it)?.toString().orEmpty() } +
-                List(6) { derived?.correctedImu?.getOrNull(it)?.toString().orEmpty() } +
-                listOf((derived?.pressureCalibrated==true).toString(),(derived?.correctedImu?.size==6).toString(),derived?.epoch?.toString().orEmpty(),escape(meta.label))).joinToString(","))
+                List(6) { derived?.correctedImu?.takeIf { AcquisitionConfig.IMU_CAPTURE_ENABLED }?.getOrNull(it)?.toString().orEmpty() } +
+                listOf((derived?.pressureCalibrated==true).toString(),(AcquisitionConfig.IMU_CAPTURE_ENABLED && derived?.correctedImu?.size==6).toString(),derived?.epoch?.toString().orEmpty(),escape(meta.label))).joinToString(","))
             packetCount++
             sideCounts[packet.side.name] = (sideCounts[packet.side.name] ?: 0) + 1
             if (packetCount % 100L == 0L) output.flush()
@@ -154,7 +162,7 @@ class DatasetRecorder(private val context: Context) {
             add(left?.deviceTimestampUs?.toString().orEmpty()); add(right?.deviceTimestampUs?.toString().orEmpty())
             addAll(List(8) { frame.left?.values?.getOrNull(it)?.toString().orEmpty() })
             addAll(List(8) { frame.right?.values?.getOrNull(it)?.toString().orEmpty() })
-            addAll(padded(left?.imuValues, 6)); addAll(padded(right?.imuValues, 6))
+            addAll(padded(left?.imuValues?.takeIf { AcquisitionConfig.IMU_CAPTURE_ENABLED }, 6)); addAll(padded(right?.imuValues?.takeIf { AcquisitionConfig.IMU_CAPTURE_ENABLED }, 6))
             add(processed.leftContactState.name); add(processed.rightContactState.name)
             add(processed.leftEvent?.name.orEmpty()); add(processed.rightEvent?.name.orEmpty())
             add("%.4f".format(java.util.Locale.ROOT, frame.synchronizationErrorMs))

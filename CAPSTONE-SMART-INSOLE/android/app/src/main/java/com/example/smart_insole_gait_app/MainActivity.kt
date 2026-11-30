@@ -97,9 +97,16 @@ class MainActivity:ComponentActivity() {
             if(state.session.error!=null)item { Text(state.session.error!!,color=InsoleError,style=MaterialTheme.typography.bodyMedium) }
             when(state.selectedTab) {
                 AppTab.HOME -> {
-                    item { InsoleSection { ReplayPreview(state.pipeline,state.session.isRecording) } }
+                    // Import/replay retained in ReplayPreview.kt; disabled for the live hardware app.
+                    // item { InsoleSection { ReplayPreview(state.pipeline,state.session.isRecording) } }
+                    if(state.replayFolder!=null)item { Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick=vm::toggleReplay){Text(if(state.replayPlaying)"Jeda" else "Lanjutkan")}
+                        TextButton(onClick={vm.analyzeDataset(state.replayFolder!!)}){Text("Klasifikasi")}
+                        TextButton(onClick=vm::stopReplay){Text("Kembali live")}
+                    } }
+                    item { InsoleSection { LiveSensorPanel(state.pipeline) } }
                     item {
-                        Button(onClick={vm.selectTab(AppTab.SESSION)},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+                        Button(onClick={vm.selectTab(AppTab.SESSION)},enabled=state.replayFolder==null,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
                             Text(if(state.session.isRecording)"Lihat rekaman aktif" else "Siapkan rekaman")
                         }
                     }
@@ -129,7 +136,8 @@ class MainActivity:ComponentActivity() {
                             Spacer(Modifier.height(8.dp))
                             Text("${dataset.packets} paket",style=MaterialTheme.typography.bodyMedium)
                             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick={vm.analyzeDataset(dataset.folder)},enabled=dataset.status=="complete" && !state.session.isAnalyzing && !state.session.isRecording && !state.session.isSaving) { Text("Analisis") }
+                                TextButton(onClick={vm.analyzeDataset(dataset.folder)},enabled=dataset.status=="complete" && !state.session.isAnalyzing && !state.session.isRecording && !state.session.isSaving) { Text("Klasifikasi") }
+                                TextButton(onClick={vm.replayDataset(dataset.folder)},enabled=dataset.status=="complete" && !state.session.isRecording && !state.session.isAnalyzing && !state.session.isSaving) { Text("Replay") }
                                 TextButton(onClick={vm.shareDataset(dataset.folder)},enabled=!state.session.isAnalyzing && !state.session.isRecording && !state.session.isSaving) { Text("Ekspor ZIP") }
                                 if(dataset.status!="complete")Text("Sesi parsial",color=InsoleMuted,style=MaterialTheme.typography.bodySmall)
                             }
@@ -149,7 +157,7 @@ class MainActivity:ComponentActivity() {
         Text("Persiapan sebelum merekam",style=MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp));Text("Letakkan insole diam, tanpa beban.",color=InsoleMuted)
         Spacer(Modifier.height(18.dp))
-        for(kind in CalibrationKind.values()) {
+        for(kind in CalibrationKind.values().filter { it==CalibrationKind.PRESSURE || AcquisitionConfig.IMU_ENABLED }) {
             val profiles=if(kind==CalibrationKind.PRESSURE)cal.pressure else cal.imu
             OutlinedButton(onClick={start(kind)},enabled=!locked&&live,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),shape=RoundedCornerShape(10.dp)) {
                 Icon(if(kind==CalibrationKind.PRESSURE)Icons.Outlined.Adjust else Icons.Outlined.MyLocation,null,modifier=Modifier.size(20.dp))
@@ -217,7 +225,7 @@ class MainActivity:ComponentActivity() {
                     ResultTimeline(result.windows)
                 }
                 OutlinedButton(onClick={vm.shareDataset(result.folder)},enabled=!state.session.isSaving&&!state.session.isRecording,modifier=Modifier.fillMaxWidth()) { Text("Ekspor hasil & dataset") }
-                Disclosure("Detail hasil") { Text("${result.modelVersion}. Model legacy memakai respons firmware asli, bukan nilai kalibrasi host. Hasil untuk uji pipeline, bukan diagnosis.",style=MaterialTheme.typography.bodySmall) }
+                if(result.findings.isNotEmpty())Disclosure("Analisis pola langkah") { result.findings.forEach { Text(it,style=MaterialTheme.typography.bodySmall) } }
             }
         }
     }
@@ -244,7 +252,7 @@ class MainActivity:ComponentActivity() {
                 StatusLine("Laju paket","%.1f Hz".format(device.statistics.effectiveSampleRateHz))
                 StatusLine("Celah urutan",device.statistics.lostPackets.toString())
             }
-            Text("Respons sensor, bukan kPa. Kalibrasi dan filter hanya mengubah kolom turunan.",style=MaterialTheme.typography.bodySmall,color=InsoleMuted)
+
         }
     }
 }
