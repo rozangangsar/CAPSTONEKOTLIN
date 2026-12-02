@@ -12,12 +12,14 @@ import kotlin.math.*
 
 /** Device-only engineering check: real recorder CSV -> actual TFLite -> saved result. */
 class PipelineInstrumentation:Instrumentation() {
+    private var vaultOnly=false
     private var captureScreens=false
-    override fun onCreate(arguments:Bundle?) { captureScreens=arguments?.getString("screenshots")=="true";super.onCreate(arguments); start() }
+    override fun onCreate(arguments:Bundle?) { vaultOnly=arguments?.getString("vault")=="true";captureScreens=arguments?.getString("screenshots")=="true";super.onCreate(arguments); start() }
     override fun onStart() {
         val report=Bundle()
         var folder:File?=null
         val recorder=DatasetRecorder(targetContext)
+        val vault=SessionVault.get(targetContext)
         try {
             runBlocking {
                 folder=recorder.start(RecordingMetadata("DEMO-APKTEST","synthetic-${System.nanoTime()}","SIMULATED-walking","Synthetic instrumentation check, not research"))
@@ -33,29 +35,38 @@ class PipelineInstrumentation:Instrumentation() {
                         ContactState.FOOT_FLAT,ContactState.FOOT_FLAT,null,null,0,0,ActivityState.WALKING,true,Prediction()))
                 }
                 recorder.stop()
-                File(folder,"received_packets.csv").bufferedReader().use { reader ->
+                vault.text(folder!!,"received_packets.csv").reader().buffered().use { reader ->
                     val rows=csvRows(reader).iterator();val header=rows.next();val first=rows.next()
                     check(first[header.indexOf("ground_truth_label")].isEmpty())
                     check(first[header.indexOf("activity_label")]=="SIMULATED-walking")
                     check(first[header.indexOf("cal1")].isEmpty())
                     check(first[header.indexOf("imu_ax")].isEmpty())
                 }
-                val sessionMeta=JSONObject(File(folder,"metadata.json").readText())
+                val sessionMeta=JSONObject(vault.text(folder!!,"metadata.json"))
                 check(sessionMeta.getInt("sourceSamplingRateHz")==50)
                 check(sessionMeta.getInt("samplingRateHz")==50)
-                check(File(folder,"received_packets.csv").readLines().size==601)
-                val frames=csvRows(File(folder,"synchronized_frames.csv").reader()).drop(1).toList()
+                check(vault.text(folder!!,"received_packets.csv").lineSequence().filter { it.isNotEmpty() }.toList().size==601)
+                val frames=csvRows(vault.text(folder!!,"synchronized_frames.csv").reader()).drop(1).toList()
                 check(frames.size==300)
                 check(frames.zipWithNext().all { (a,b) -> b[0].toLong()-a[0].toLong()==20_000_000L })
                 val result=analyzePressureRecording(targetContext,folder!!)
                 check(result.windows.isNotEmpty()) { "No valid walking windows" }
                 check(result.prediction.label in listOf("NORMAL","ABNORMAL"))
                 check(result.prediction.abnormalProbability!! in 0.0..1.0)
-                check(JSONObject(File(folder,"metadata.json").readText()).getString("status")=="complete")
-                val saved=folder!!.listFiles()!!.filter { it.isDirectory }.flatMap { it.listFiles().orEmpty().toList() }
-                check(saved.any { it.name=="result.json" })
+                check(JSONObject(vault.text(folder!!,"metadata.json")).getString("status")=="complete")
+                check(vault.sessions().contains(folder))
+                check(parseReplay(vault.text(folder!!,"synchronized_frames.csv")).isNotEmpty())
+                val bytes=java.io.ByteArrayOutputStream()
+                java.util.zip.ZipOutputStream(bytes).use { vault.export(folder!!,it) }
+                java.util.zip.ZipInputStream(bytes.toByteArray().inputStream()).use { archive ->
+                    val names=mutableListOf<String>()
+                    var entry=archive.nextEntry
+                    while(entry!=null){names.add(entry.name);archive.closeEntry();entry=archive.nextEntry}
+                    check(names.any { it.endsWith("/result.json") } && names.any { it.endsWith("/predictions.csv") })
+                }
                 report.putString("stream","PASS: pressure-only CNN, ${result.windows.size} windows, ${result.prediction.label}")
             }
+            if(vaultOnly){finish(android.app.Activity.RESULT_OK,report);return}
             runBlocking {
                 for((name,expected) in listOf("normal.zip" to "NORMAL","abnormal.zip" to "ABNORMAL")) {
                     val testFolder=File(targetContext.cacheDir,"pressure-test-${System.nanoTime()}").apply { mkdirs() }

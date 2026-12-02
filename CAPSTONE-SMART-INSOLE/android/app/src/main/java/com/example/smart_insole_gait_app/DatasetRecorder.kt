@@ -20,6 +20,7 @@ data class RecordingMetadata(
 )
 
 class DatasetRecorder(private val context: Context) {
+    private val vault=SessionVault.get(context)
     private val mutex = Mutex()
     private var writer: BufferedWriter? = null
     private var packetWriter: BufferedWriter? = null
@@ -35,8 +36,7 @@ class DatasetRecorder(private val context: Context) {
     suspend fun start(value: RecordingMetadata): File = withContext(Dispatchers.IO) {
         mutex.withLock {
             check(!active) { "Rekaman masih aktif" }
-            val safeSession = value.sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_")
-            val folder = File(context.getExternalFilesDir(null), "datasets/${safeSession}_${System.currentTimeMillis()}").apply { mkdirs() }
+            val folder=File(vault.root,java.util.UUID.randomUUID().toString())
             directory = folder
             metadata = value
             active = true
@@ -44,14 +44,14 @@ class DatasetRecorder(private val context: Context) {
             packetCount = 0
             sideCounts.clear()
             try {
-            writer = File(folder, "synchronized_frames.csv").bufferedWriter().apply { appendLine(csvHeader()); flush() }
-            packetWriter = File(folder, "received_packets.csv").bufferedWriter().apply {
+            writer = vault.writer(folder.name,"synchronized_frames.csv").apply { appendLine(csvHeader()); flush() }
+            packetWriter = vault.writer(folder.name,"received_packets.csv").apply {
                 appendLine((listOf("android_receive_timestamp_ns", "side", "sequence", "device_timestamp_us") +
                     (1..8).map { "sensor$it" } + listOf("imu_ax", "imu_ay", "imu_az", "imu_gx", "imu_gy", "imu_gz", "ground_truth_label", "sensor_data_valid", "sensor_valid_mask", "device_id") +
                     (1..8).map { "cal$it" } + (1..8).map { "filtered$it" } + listOf("corrected_ax","corrected_ay","corrected_az","corrected_gx","corrected_gy","corrected_gz","pressure_calibrated","imu_calibrated","calibration_epoch","activity_label")).joinToString(","))
                 flush()
             }
-            File(folder, "metadata.json").writeText(JSONObject()
+            vault.put(folder.name,"metadata.json",JSONObject()
                 .put("subjectId", value.subjectId).put("sessionId", value.sessionId)
                 .put("label", value.label).put("notes", value.notes)
                 .put("activity", value.label).put("groundTruthLabel", value.label.takeIf { it in listOf("NORMAL","ABNORMAL") } ?: JSONObject.NULL)
@@ -82,7 +82,7 @@ class DatasetRecorder(private val context: Context) {
             } catch(error:Exception) {
                 runCatching { writer?.close() };runCatching { packetWriter?.close() }
                 writer=null;packetWriter=null;active=false;metadata=null;directory=null
-                File(folder,"INCOMPLETE.txt").writeText("Rekaman gagal dimulai; jangan gunakan sebagai sesi lengkap.")
+                vault.put(folder.name,"INCOMPLETE.txt","Rekaman gagal dimulai; jangan gunakan sebagai sesi lengkap.")
                 throw error
             }
         }
@@ -125,16 +125,10 @@ class DatasetRecorder(private val context: Context) {
         packetWriter = null
         writer = null
         directory?.let { folder ->
-            val file = File(folder, "metadata.json")
-            if (file.exists()) {
-                val json = JSONObject(file.readText()).put("endedAt", Instant.now().toString())
-                    .put("status",if(failure==null) status else "error")
-                    .put("packetCount", packetCount).put("synchronizedFrameCount", rowCount)
-                    .put("packetsBySide", JSONObject(sideCounts.toMap()))
-                val temporary=File(folder,"metadata.tmp")
-                temporary.writeText(json.toString(2))
-                java.nio.file.Files.move(temporary.toPath(),file.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-            }
+            val json=JSONObject(vault.text(folder,"metadata.json")).put("endedAt", Instant.now().toString())
+                .put("status",if(failure==null) status else "error").put("packetCount",packetCount)
+                .put("synchronizedFrameCount",rowCount).put("packetsBySide",JSONObject(sideCounts.toMap()))
+            vault.put(folder.name,"metadata.json",json.toString())
         }
         metadata = null
         active = false

@@ -38,6 +38,7 @@ data class SmartInsoleUiState(
 
 class SmartInsoleViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = LiveSensorRepository(application, viewModelScope)
+    private val vault=SessionVault.get(application)
     private val recorder = DatasetRecorder(application)
     private val mutableState = MutableStateFlow(SmartInsoleUiState())
     val state = mutableState.asStateFlow()
@@ -123,9 +124,9 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
                 val frames=withContext(Dispatchers.IO) {
                     val file=File(folder,"synchronized_frames.csv")
                     require(file.length()<=30*1024*1024) { "Batas CSV 30 MB" }
-                    parseReplay(file.readText())
+                    parseReplay(vault.text(folder,file.name))
                 }
-                val metadata=JSONObject(withContext(Dispatchers.IO){File(folder,"metadata.json").readText()})
+                val metadata=JSONObject(withContext(Dispatchers.IO){vault.text(folder,"metadata.json")})
                 val baseline=metadata.optJSONObject("calibration")?.optJSONObject("pressure")
                 val histories=listOf(ArrayDeque<LiveSensorPoint>(),ArrayDeque<LiveSensorPoint>())
                 val gait=listOf(AdaptivePressureGait(InsoleSide.LEFT),AdaptivePressureGait(InsoleSide.RIGHT))
@@ -192,7 +193,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
                 val zip=withContext(Dispatchers.IO) {
                     val output=File(File(app.cacheDir,"dataset_exports").apply { mkdirs() },"${folder.name}.zip")
                     ZipOutputStream(output.outputStream()).use { stream ->
-                        folder.walkTopDown().filter { it.isFile }.forEach { file ->
+                        if(vault.owns(folder))vault.export(folder,stream) else folder.walkTopDown().filter { it.isFile }.forEach { file ->
                             require(file.canonicalFile.toPath().startsWith(folder.canonicalFile.toPath()))
                             stream.putNextEntry(ZipEntry("${folder.name}/${file.relativeTo(folder).invariantSeparatorsPath}"))
                             file.inputStream().use { it.copyTo(stream) }; stream.closeEntry()
@@ -210,16 +211,16 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
     private fun savedFolder(path:String):File {
         val root=File(getApplication<Application>().getExternalFilesDir(null),"datasets").canonicalFile
         val folder=File(path).canonicalFile
+        if(vault.owns(folder))return folder
         require(folder.parentFile==root && folder.isDirectory) { "Folder sesi tidak valid" }
         return folder
     }
     fun refreshDatasets() {
         viewModelScope.launch {
             val datasets=withContext(Dispatchers.IO) {
-                File(getApplication<Application>().getExternalFilesDir(null),"datasets").listFiles().orEmpty()
-                    .filter { it.isDirectory }.sortedByDescending { it.lastModified() }.take(100).mapNotNull { folder ->
+                (vault.sessions() + File(getApplication<Application>().getExternalFilesDir(null),"datasets").listFiles().orEmpty().filter { it.isDirectory }.sortedByDescending { it.lastModified() }).take(100).mapNotNull { folder ->
                         runCatching {
-                            val json=JSONObject(File(folder,"metadata.json").readText())
+                            val json=JSONObject(vault.text(folder,"metadata.json"))
                             SavedDataset(folder.absolutePath,json.getString("subjectId"),json.optString("label"),json.optString("startedAt"),json.optLong("packetCount"),json.optString("status","legacy"))
                         }.getOrNull()
                     }
