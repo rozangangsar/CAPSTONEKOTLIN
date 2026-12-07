@@ -114,6 +114,7 @@ class MainActivity:ComponentActivity() {
                 }
                 AppTab.CALIBRATION -> {
                     item { CalibrationControls(state,vm::startCalibration) }
+                    item { WifiSettings(vm, state.session.isRecording || state.replayFolder != null) }
                 }
                 AppTab.SESSION -> {
                     item { RecordingControls(state,vm) }
@@ -257,3 +258,45 @@ class MainActivity:ComponentActivity() {
     }
 }
 private fun displayDate(value:String)=runCatching { DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm",Locale.forLanguageTag("id")).withZone(ZoneId.systemDefault()).format(Instant.parse(value)) }.getOrDefault(value)
+
+@Composable private fun WifiSettings(vm: SmartInsoleViewModel, locked: Boolean) {
+    var code by remember { mutableStateOf("") }
+    var scanError by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scanner = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val scanned = result.data?.getStringExtra("code")
+        if (result.resultCode == android.app.Activity.RESULT_OK && scanned != null) {
+            code = scanned
+            scanError = false
+        } else scanError = result.data?.getBooleanExtra("cameraUnavailable", false) == true
+    }
+    var expanded by remember { mutableStateOf(false) }
+    var ssid by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    val results by vm.wifiResults.collectAsStateWithLifecycle()
+    val busy = results.values.any { it == "Mengatur…" || it == "Menunggu" }
+    InsoleSection {
+        TextButton(onClick = { expanded = !expanded; password = "" }) { Text("Pengaturan Wi-Fi insole") }
+        if (expanded) {
+            OutlinedButton(onClick = { runCatching { scanner.launch(android.content.Intent(context, PairScannerActivity::class.java).putExtra("scanStarted", android.os.SystemClock.elapsedRealtime())) }.onFailure { scanError = true } },
+                enabled = !locked && !busy) { Text("Pindai QR set") }
+            if (scanError) Text("QR belum terbaca. Coba lagi atau ketik kode.",color=InsoleError)
+            OutlinedTextField(code, { code = it.filter { c -> c in '0'..'9' }.take(6) },
+                label = { Text("Kode pasangan") }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+            OutlinedButton(onClick = { vm.configureWifi("", "", code); code = "" },
+                enabled = !locked && !busy && code.length == 6) { Text("Pasangkan kedua insole") }
+            OutlinedTextField(ssid, { ssid = it }, label = { Text("Nama Wi-Fi (SSID)") }, singleLine = true)
+            OutlinedTextField(password, { password = it }, label = { Text("Kata sandi Wi-Fi") }, singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+            Button(onClick = { vm.configureWifi(ssid, password); password = "" },
+                enabled = !locked && !busy && ssid.toByteArray().size in 1..32 && password.toByteArray().size in 8..63 &&
+                        !ssid.contains(0.toChar()) && !password.contains(0.toChar())) { Text("Kirim ke insole") }
+            results.forEach { (side, message) ->
+                Text((if (side == InsoleSide.LEFT) "Kiri" else "Kanan") + ": " + message)
+            }
+        }
+    }
+}

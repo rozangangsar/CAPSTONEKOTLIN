@@ -26,6 +26,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -66,6 +68,9 @@ class DualBleManager(private val context: Context, private val scope: CoroutineS
             scheduleRetry()
         }
     }
+
+    suspend fun configureWifi(side: InsoleSide, payload: ByteArray, pin: String? = null): String =
+        connections.getValue(side).configureWifi(payload,pin)
 
     fun start() = ensureScanning()
 
@@ -168,17 +173,83 @@ private class InsoleConnection(
         status = ConnectionStatus.DISCONNECTED
     }
 
+    private val wifiUuid = UUID.fromString("44b16861-5f8e-4f69-9f94-2a7d9c566f33")
+    @Volatile private var pairBusy = false
+    @Volatile private var transfer: CompletableDeferred<ByteArray>? = null
+    private var negotiatedMtu = 23
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    suspend fun configureWifi(payload: ByteArray, pin: String?): String {
+        val link = gatt ?: return "Insole belum terhubung"
+        if (status != ConnectionStatus.CONNECTED) return "Insole belum siap"
+        val attr = link.getService(serviceUuid)?.getCharacteristic(wifiUuid) ?: return "Perbarui firmware insole"
+        if (negotiatedMtu < 448) return "MTU BLE terlalu kecil. Sambungkan ulang."
+        if (pairBusy) return "Pengaturan sedang berjalan"
+        pairBusy = true
+        suspend fun exchange(data: ByteArray): ByteArray {
+            val reply = CompletableDeferred<ByteArray>()
+            transfer = reply
+            val started = if (Build.VERSION.SDK_INT >= 33)
+                link.writeCharacteristic(attr,data,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+            else {
+                attr.value = data
+                attr.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                link.writeCharacteristic(attr)
+            }
+            check(started)
+            return kotlinx.coroutines.withTimeout(18000) { reply.await() }
+        }
+        try {
+            delay(300)
+            val identity = PairIdentity(context,link.device.address)
+            val secret = identity.credential(pin != null) ?: return "Pasangkan insole terlebih dahulu"
+            val user = "D07-" + side.name.lowercase(java.util.Locale.ROOT)
+            val session = com.espressif.provisioning.security.Security2(user,pin ?: secret,1)
+            val hello = session.getNextRequestInSession(null)
+            val challenge = exchange(byteArrayOf(if(pin != null) 1 else 4) + identity.slot.toByteArray() + hello)
+            val proof = session.getNextRequestInSession(challenge)
+            session.getNextRequestInSession(exchange(byteArrayOf(2) + proof))
+            suspend fun command(data: ByteArray): ByteArray =
+                session.decrypt(exchange(byteArrayOf(3) + session.encrypt(data)))
+            if (pin != null) {
+                check(command(byteArrayOf(80) + secret.toByteArray()).contentEquals(byteArrayOf(1)))
+                return "Terpasang"
+            }
+            val ack = command(byteArrayOf(87) + payload)
+            check(ack.size == 5 && ack[0] == 2.toByte())
+            val ticket = byteArrayOf(83) + ack.copyOfRange(1,5)
+            repeat(24) {
+                delay(1000)
+                when (command(ticket).single().toInt()) {
+                    1 -> return "Terhubung ke Wi-Fi dan tersimpan"
+                    0 -> return "Wi-Fi gagal. Konfigurasi lama dipertahankan."
+                }
+            }
+            return "Belum ada konfirmasi dari insole"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+            return "Waktu koneksi habis"
+        } catch (e: Exception) {
+            return if (pin != null) "Pairing gagal. Periksa kode dan coba lagi setelah 30 detik." else "Koneksi aman gagal. Periksa pasangan insole."
+        } finally {
+            transfer = null
+            pairBusy = false
+        }
+    }
+
     private val callback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(currentGatt: BluetoothGatt, statusCode: Int, newState: Int) {
             if (statusCode == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
                 gatt = currentGatt
                 update(ConnectionStatus.DISCOVERING)
-                if (!currentGatt.requestMtu(BleProtocol.MIN_MTU)) currentGatt.discoverServices()
+                if (!currentGatt.requestMtu(517)) currentGatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || statusCode != BluetoothGatt.GATT_SUCCESS) {
                 syncJob?.cancel()
                 staleJob?.cancel()
                 pendingSync.clear()
+                transfer?.completeExceptionally(IllegalStateException("Disconnected"))
                 currentGatt.close()
                 if (gatt === currentGatt) gatt = null
                 update(ConnectionStatus.DISCONNECTED, "Disconnected ($statusCode)")
@@ -193,7 +264,24 @@ private class InsoleConnection(
                 currentGatt.disconnect()
                 return
             }
+            negotiatedMtu = mtu
             currentGatt.discoverServices()
+        }
+
+        override fun onCharacteristicWrite(currentGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, statusCode: Int) {
+            if (currentGatt !== gatt || characteristic.uuid != wifiUuid) return
+            if (statusCode != BluetoothGatt.GATT_SUCCESS || !currentGatt.readCharacteristic(characteristic))
+                transfer?.completeExceptionally(IllegalStateException("GATT write/read failed"))
+        }
+
+        @Deprecated("Android legacy callback")
+        override fun onCharacteristicRead(g: BluetoothGatt,c: BluetoothGattCharacteristic,status: Int) {
+            onCharacteristicRead(g,c,c.value ?: byteArrayOf(),status)
+        }
+        override fun onCharacteristicRead(g: BluetoothGatt,c: BluetoothGattCharacteristic,value: ByteArray,status: Int) {
+            if (g !== gatt || c.uuid != wifiUuid) return
+            if (status == BluetoothGatt.GATT_SUCCESS) transfer?.complete(value.copyOf())
+            else transfer?.completeExceptionally(IllegalStateException("GATT read failed"))
         }
 
         override fun onServicesDiscovered(currentGatt: BluetoothGatt, statusCode: Int) {
@@ -269,6 +357,7 @@ private class InsoleConnection(
                 ?.let { lastNotificationNs = now; events.trySend(BleEvent.Packet(it)) }
             controlUuid -> BleProtocol.decodeSyncResponse(value)?.let { (requestId, deviceUs) ->
                 val sent = pendingSync.remove(requestId) ?: return
+                lastNotificationNs = now
                 events.trySend(BleEvent.ClockAnchor(side, deviceUs, sent + (now - sent) / 2, now - sent))
             }
         }
@@ -278,7 +367,7 @@ private class InsoleConnection(
         syncJob?.cancel()
         syncJob = scope.launch {
             while (isActive && status == ConnectionStatus.CONNECTED) {
-                sendSyncRequest()
+                if (!pairBusy) sendSyncRequest()
                 delay(2_000)
             }
         }
@@ -290,7 +379,7 @@ private class InsoleConnection(
         staleJob = scope.launch {
             while (isActive && status == ConnectionStatus.CONNECTED) {
                 delay(1_000)
-                if (SystemClock.elapsedRealtimeNanos() - lastNotificationNs > 2_000_000_000L) {
+                if (!pairBusy && SystemClock.elapsedRealtimeNanos() - lastNotificationNs > 6_000_000_000L) {
                     update(ConnectionStatus.STALE, "No BLE notifications")
                     gatt?.disconnect()
                     break

@@ -35,6 +35,7 @@ android {
 }
 
 dependencies {
+    implementation(files("libs/protobuf-javalite.jar", "libs/zxing-core.jar", "libs/zxing-android-embedded-4.3.0.aar"))
     implementation(platform("androidx.compose:compose-bom:2024.02.02"))
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.compose.foundation:foundation")

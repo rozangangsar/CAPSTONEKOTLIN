@@ -55,6 +55,28 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
         repository.start()
         refreshDatasets()
     }
+    private val mutableWifi = MutableStateFlow<Map<InsoleSide,String>>(emptyMap())
+    val wifiResults = mutableWifi.asStateFlow()
+    private var wifiJob: Job? = null
+    fun configureWifi(ssid: String, password: String, pin: String? = null) {
+        if (state.value.session.let { it.isRecording || it.isSaving || it.isAnalyzing } || state.value.replayFolder != null || wifiJob?.isActive == true) return
+        val name = ssid.toByteArray()
+        val key = password.toByteArray()
+        if (pin != null && !Regex("[0-9]{6}").matches(pin)) return
+        if (pin == null && (name.size !in 1..32 || key.size !in 8..63 || 0.toByte() in name || 0.toByte() in key)) return
+        val frame = byteArrayOf(name.size.toByte()) + name + key
+        key.fill(0)
+        wifiJob = viewModelScope.launch {
+            try {
+                mutableWifi.value = InsoleSide.values().associateWith { "Menunggu" }
+                for (side in InsoleSide.values()) {
+                    mutableWifi.update { it + (side to "Mengatur�") }
+                    val result = repository.configureWifi(side, frame,pin)
+                    mutableWifi.update { it + (side to result) }
+                }
+            } finally { frame.fill(0) }
+        }
+    }
     fun resumeSensors() = repository.start()
     fun selectTab(tab: AppTab) { mutableState.update { it.copy(selectedTab=tab) }; if(tab==AppTab.DASHBOARD)refreshDatasets() }
     fun setSubjectId(value:String) { if(!state.value.session.isRecording) update { copy(subjectId=value.take(64),error=null) } }
@@ -71,6 +93,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
         if(state.value.session.isRecording) stopRecording() else startRecording()
     }
     private fun startRecording() {
+        if (wifiJob?.isActive == true) { update { copy(error="Tunggu pengaturan Wi-Fi selesai") }; return }
         val current=state.value
         val session=current.session
         if(session.subjectId.isBlank()) { update { copy(error="Isi ID subjek terlebih dahulu") }; return }
