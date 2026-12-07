@@ -54,7 +54,8 @@ suspend fun analyzePressureRecording(context: Context, folder: File): RecordingA
     val vault=SessionVault.get(context).takeIf { it.owns(folder) }
     val samples = loadPressureRecording(folder,vault)
     val model = PressureCnn.fromJson(context.assets.open("pressure15.json").bufferedReader().use { it.readText() })
-    val windows = pressureWindows(samples)
+    val cnnSamples = repairPressureGaps(samples)
+    val windows = pressureWindows(cnnSamples)
     val predictions = windows.map { window ->
         coroutineContext.ensureActive()
         val start = System.nanoTime()
@@ -78,7 +79,7 @@ suspend fun analyzePressureRecording(context: Context, folder: File): RecordingA
         if(missing>0)findings += "$name: $missing pelepasan kontak tanpa fase dorongan yang terdeteksi."
         if(backward>0)findings += "$name: $backward pergeseran tumpuan kembali ke tumit."
     }
-    val repaired = samples.count { it.repaired }
+    val repaired = cnnSamples.count { it.repaired }
     if(repaired>0)findings += "$repaired frame memakai interpolasi gap pendek."
     val mean = predictions.mapNotNull { it.prediction.abnormalProbability }.takeIf { it.isNotEmpty() }?.average()
     val prediction = mean?.let { Prediction(if(it>=model.threshold)"ABNORMAL" else "NORMAL",if(it>=model.threshold)it else 1-it,abnormalProbability=it) } ?: Prediction()
