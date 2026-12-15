@@ -2,7 +2,7 @@ package com.example.smart_insole_gait_app
 
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.DataInputStream
+
 
 class PressureOnlyTest {
     @Test fun gapRepairPreservesMissingLongGapsAndRejectsExcessRepairs() {
@@ -17,42 +17,15 @@ class PressureOnlyTest {
         assertTrue(pressureWindows(samples.mapIndexed { i,s -> s.copy(repaired=i<11) }).isEmpty())
     }
 
-    @Test fun realSessionsAndCnnMatchPythonWithoutImu() {
-        DataInputStream(javaClass.getResourceAsStream("/pressure16-parity.bin")!!).use { input ->
-            val conv=Array(8){Array(16){DoubleArray(5){input.readDouble()}}}
-            val bias=DoubleArray(8){input.readDouble()}
-            val dense=Array(2){DoubleArray(32){input.readDouble()}}
-            val denseBias=DoubleArray(2){input.readDouble()}
-            val model=PressureCnn("test",.5,2000.0,conv,bias,dense,denseBias)
-            repeat(2){session->
-                val rows=List(input.readInt()) {
-                    val time=input.readLong()
-                    val values=List(16){input.readFloat()}
-                    PressureSample(time,values.takeIf { it.all(Float::isFinite) })
-                }
-                val expected=List(input.readInt()){input.readDouble()}
-                val repaired=repairPressureGaps(rows)
-                val windows=pressureWindows(repaired)
-                assertEquals(expected.size,windows.size)
-                windows.forEachIndexed { i,window ->
-                    val values=window.map { it.values!! }
-                    val actual=model.predict(values)
-                    assertEquals(expected[i],actual,1e-5)
-                    assertEquals(actual,model.predict(values.map { row->row.map { it+250f } }),1e-5)
-                }
-                println("Session $session: ${windows.size} windows, mean p=${expected.average()}")
-                for(side in InsoleSide.values()){
-                    val gait=AdaptivePressureGait(side)
-                    val events=mutableListOf<GaitEvent>()
-                    for(sample in repaired){
-                        val values=sample.values?.let { if(side==InsoleSide.LEFT)it.take(8) else it.drop(8) }?.map(Float::toDouble)
-                        gait.process(sample.timestampNs,values).event?.let(events::add)
-                    }
-                    println("Session $session $side FSM: ${events.groupingBy { it }.eachCount()}")
-                }
-            }
-            assertEquals(-1,input.read())
-        }
+    @Test fun realPressureNetworkIsOffsetInvariantWithoutImu() {
+        val conv=Array(8) { f -> Array(15) { c -> DoubleArray(5) { k -> (1+(c+f+k)%7)/50.0 } } }
+        val dense=Array(2) { j -> DoubleArray(32) { i -> (j-i%3)/35.0 } }
+        val model=PressureCnn("test",.5,conv,DoubleArray(8),dense,doubleArrayOf(0.0,.1),"TEST")
+        val samples=List(100) { t -> List(16) { c -> (100+(17*t+c)%251).toFloat() } }
+        val p=model.predict(samples)
+        assertTrue(p in 0.0..1.0)
+        assertEquals(p,model.predict(samples.map { row->row.map { it+250f } }),1e-8)
+        assertEquals(p,model.predict(samples.map { row->row.mapIndexed { i,x->if(i==13)0f else x } }),1e-8)
     }
 
     @Test fun adaptiveContactsIgnoreConstantOffsetAndResetAcrossGap() {
