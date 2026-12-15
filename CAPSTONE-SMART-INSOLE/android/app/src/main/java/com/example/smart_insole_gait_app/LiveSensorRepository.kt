@@ -23,7 +23,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     suspend fun configureWifi(side: InsoleSide, payload: ByteArray, pin: String? = null) = ble.configureWifi(side, payload, pin)
     private val leftGaitProcessor = AdaptivePressureGait(InsoleSide.LEFT)
     private val rightGaitProcessor = AdaptivePressureGait(InsoleSide.RIGHT)
-    private val metricsAccumulator = GaitMetricsAccumulator()
+    private var metricsAccumulator = GaitMetricsAccumulator()
     private val activityDetector = ActivityDetector()
     private val calibration = SensorCalibration()
     var onPacket: suspend (ReceivedMeasurement) -> Unit = {}
@@ -75,7 +75,18 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
 
     }
 
-    fun beginRecording() { leftGaitProcessor.reset(); rightGaitProcessor.reset(); activityDetector.start() }
+    private fun resetGait() {
+        leftGaitProcessor.reset()
+        rightGaitProcessor.reset()
+        leftGait = GaitSideState()
+        rightGait = GaitSideState()
+        metricsAccumulator = GaitMetricsAccumulator()
+        metrics = GaitMetrics()
+    }
+    fun beginRecording() {
+        resetGait()
+        activityDetector.start()
+    }
     fun endRecording() { activityDetector.stop() }
     fun startCalibration(kind: CalibrationKind) {
         val now = SystemClock.elapsedRealtimeNanos()
@@ -87,6 +98,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
         val old = if (packet.side == InsoleSide.LEFT) latestLeftPacket else latestRightPacket
         if (old != null && (old.deviceId != packet.deviceId || packet.deviceTimestampUs < old.deviceTimestampUs)) {
             synchronizer = DualInsoleSynchronizer(config)
+            resetGait()
             latestFrame = null
             (if (packet.side == InsoleSide.LEFT) leftHistory else rightHistory).clear()
         }
@@ -111,23 +123,29 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             var leftEvent: GaitEvent? = null
             var rightEvent: GaitEvent? = null
             if (frame.leftValid && frame.left != null) {
-                val profile = calibration.snapshot(frame.timestampNs).pressure[InsoleSide.LEFT]
-                val values = frame.left.values.mapIndexed { i,v -> v-(profile?.baseline?.getOrNull(i) ?: 0.0) }
-                val result = leftGaitProcessor.process(frame.timestampNs, values, profile?.noiseStd.orEmpty())
+                val result = leftGaitProcessor.process(frame.timestampNs, frame.left.values.map { it.toFloat().toDouble() })
                 leftEvent = result.event
                 leftGait = leftGait.copy(contactState = result.state, lastEvent = result.event ?: leftGait.lastEvent, cycleCount = leftGait.cycleCount + if (result.completedCycle != null) 1 else 0)
                 metrics = metricsAccumulator.accept(InsoleSide.LEFT, frame.timestampNs, result.event, result.completedCycle)
             }
             if (frame.rightValid && frame.right != null) {
-                val profile = calibration.snapshot(frame.timestampNs).pressure[InsoleSide.RIGHT]
-                val values = frame.right.values.mapIndexed { i,v -> v-(profile?.baseline?.getOrNull(i) ?: 0.0) }
-                val result = rightGaitProcessor.process(frame.timestampNs, values, profile?.noiseStd.orEmpty())
+                val result = rightGaitProcessor.process(frame.timestampNs, frame.right.values.map { it.toFloat().toDouble() })
                 rightEvent = result.event
                 rightGait = rightGait.copy(contactState = result.state, lastEvent = result.event ?: rightGait.lastEvent, cycleCount = rightGait.cycleCount + if (result.completedCycle != null) 1 else 0)
                 metrics = metricsAccumulator.accept(InsoleSide.RIGHT, frame.timestampNs, result.event, result.completedCycle)
             }
-            if(!frame.leftValid)leftGaitProcessor.reset()
-            if(!frame.rightValid)rightGaitProcessor.reset()
+            if (!frame.leftValid) {
+                leftGaitProcessor.reset()
+                leftGait = GaitSideState(cycleCount=leftGait.cycleCount)
+            }
+            if (!frame.rightValid) {
+                rightGaitProcessor.reset()
+                rightGait = GaitSideState(cycleCount=rightGait.cycleCount)
+            }
+            if (!frame.valid) {
+                metricsAccumulator = GaitMetricsAccumulator()
+                metrics = GaitMetrics()
+            }
             val activity = activityDetector.accept(frame)
             val usedForMl = frame.valid && activity.state == ActivityState.WALKING
             onFrame(ProcessedSynchronizedFrame(
@@ -141,7 +159,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private fun updateConnection(event: BleEvent.State) {
         if (event.status == ConnectionStatus.DISCONNECTED || event.status == ConnectionStatus.STALE) {
             calibration.invalidate(event.side)
-            leftGaitProcessor.reset(); rightGaitProcessor.reset()
+            resetGait()
             if (event.side == InsoleSide.LEFT) { latestLeftPacket = null; leftHistory.clear() }
             else { latestRightPacket = null; rightHistory.clear() }
             synchronizer = DualInsoleSynchronizer(config)
