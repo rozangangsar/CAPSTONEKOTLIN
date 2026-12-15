@@ -70,7 +70,7 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 mutableWifi.value = InsoleSide.values().associateWith { "Menunggu" }
                 for (side in InsoleSide.values()) {
-                    mutableWifi.update { it + (side to "Mengatur�") }
+                    mutableWifi.update { it + (side to "Mengatur…") }
                     val result = repository.configureWifi(side, frame,pin)
                     mutableWifi.update { it + (side to result) }
                 }

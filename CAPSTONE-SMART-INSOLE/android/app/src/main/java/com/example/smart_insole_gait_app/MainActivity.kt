@@ -284,7 +284,7 @@ private fun displayDate(value:String)=runCatching { DateTimeFormatter.ofPattern(
     var ssid by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val results by vm.wifiResults.collectAsStateWithLifecycle()
-    val busy = results.values.any { it == "Mengatur…" || it == "Menunggu" }
+    val busy = results.values.any { it == "Mengaturâ€¦" || it == "Menunggu" }
     InsoleSection {
         TextButton(onClick = { expanded = !expanded; password = "" }) { Text("Pengaturan Wi-Fi insole") }
         if (expanded) {
