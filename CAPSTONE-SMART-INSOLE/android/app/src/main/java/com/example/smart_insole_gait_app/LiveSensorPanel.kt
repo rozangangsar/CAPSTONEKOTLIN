@@ -77,7 +77,7 @@ import kotlin.math.max
                     if(packet==null||packet.sensorValidMask and (1 shl p.index)==0)"—" else
                     (if(processed)history.lastOrNull()?.filtered?.getOrNull(p.index) else packet.sensorValues.getOrNull(p.index)?.toDouble())?.let { "%.0f".format(it) } ?: "—"
                 }
-                StatusLine("${p.index+1} · ${p.channel}","${values[0]} / ${values[1]}")
+                StatusLine("${p.index+1} · ${location(p.index)}","${values[0]} / ${values[1]}")
             }
             if(AcquisitionConfig.IMU_ENABLED)for((name,packet) in listOf("Kiri" to pipeline.leftLive,"Kanan" to pipeline.rightLive)) {
                 Text("IMU $name: "+(packet?.imuValues?.takeIf { it.size==6 }?.let { "accel ${it.take(3).joinToString()} / gyro ${it.drop(3).joinToString()}" } ?: "belum ada data valid"),style=MaterialTheme.typography.bodySmall)

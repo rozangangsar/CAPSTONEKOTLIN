@@ -71,7 +71,10 @@ class DatasetRecorder(private val context: Context) {
                 .put("sensorCountPerFoot", 8)
                 .put("imuEnabled", AcquisitionConfig.IMU_ENABLED && AcquisitionConfig.IMU_CAPTURE_ENABLED)
                 .put("calibrationDisplay", "fixed channel tare; zero floor within 3 noise standard deviations")
-                .put("physicalToPacketOrder", "0x2B CH0..3,0x2A CH0..3")
+                .put("physicalToPacketOrder", "D07 per side, logical channels 1-8")
+                .put("physicalToPacketOrderBySide", JSONObject().apply {
+                    for (side in InsoleSide.values()) put(side.name, JSONArray((0..7).map { SensorLayout.source(side,it) }))
+                })
                 .put("source", "BLE hardware")
                 .put("sensorUnits", "ESP baseline-adjusted counts; not calibrated pressure")
                 .put("sensorLayout", JSONArray().apply { SensorLayout.positions.forEach { p ->

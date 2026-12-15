@@ -2,17 +2,23 @@ package com.example.smart_insole_gait_app
 
 data class SensorPosition(val index: Int, val channel: String, val location: String, val x: Float, val y: Float)
 
-// Firmware remaps physical B CH0..3, A CH0..3 into anatomical packet order.
+// The firmware maps two different FDC routings to the same anatomical order.
 object SensorLayout {
+    fun source(side: InsoleSide, index: Int): String {
+        require(index in 0..7)
+        val address = if ((index < 4) == (side == InsoleSide.LEFT)) "0x2A" else "0x2B"
+        val pin = if (side == InsoleSide.LEFT) 3 - index%4 else index%4
+        return "$address CH$pin"
+    }
     val positions = listOf(
-        SensorPosition(0, "0x2B CH0", "Heel", .50f, .89f),
-        SensorPosition(1, "0x2B CH1", "Midfoot centre", .59f, .59f),
-        SensorPosition(2, "0x2B CH2", "Forefoot lateral tip", .31f, .21f),
-        SensorPosition(3, "0x2B CH3", "Midfoot near heel", .40f, .73f),
-        SensorPosition(4, "0x2A CH0", "Forefoot medial base", .69f, .31f),
-        SensorPosition(5, "0x2A CH1", "Forefoot medial tip", .63f, .09f),
-        SensorPosition(6, "0x2A CH2", "Forefoot lateral base", .30f, .36f),
-        SensorPosition(7, "0x2A CH3", "Midfoot near forefoot", .39f, .48f),
+        SensorPosition(0, "Kanal 1", "Heel", .50f, .89f),
+        SensorPosition(1, "Kanal 2", "Midfoot centre", .59f, .59f),
+        SensorPosition(2, "Kanal 3", "Forefoot lateral tip", .31f, .21f),
+        SensorPosition(3, "Kanal 4", "Midfoot near heel", .40f, .73f),
+        SensorPosition(4, "Kanal 5", "Forefoot medial base", .69f, .31f),
+        SensorPosition(5, "Kanal 6", "Forefoot medial tip", .63f, .09f),
+        SensorPosition(6, "Kanal 7", "Forefoot lateral base", .30f, .36f),
+        SensorPosition(7, "Kanal 8", "Midfoot near forefoot", .39f, .48f),
     )
     val heel = setOf(0)
     val midfoot = setOf(3, 1, 7)
