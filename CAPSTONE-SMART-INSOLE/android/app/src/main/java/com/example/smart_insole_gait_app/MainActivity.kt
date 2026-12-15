@@ -217,16 +217,26 @@ class MainActivity:ComponentActivity() {
             state.session.isAnalyzing -> { LinearProgressIndicator(Modifier.fillMaxWidth());Spacer(Modifier.height(16.dp));Text("Membaca jejak langkah…",style=MaterialTheme.typography.titleMedium);Text("Rekaman sudah tersimpan.",color=InsoleMuted) }
             result==null -> { Text("Hasil menunggu langkahmu.",style=MaterialTheme.typography.titleMedium);Spacer(Modifier.height(8.dp));Text("Rekam sesi, lalu pilih Stop & analisis.",color=InsoleMuted) }
             else -> {
-                Text("Model uji",color=InsoleBlue,style=MaterialTheme.typography.labelMedium)
+                Text("1D-CNN",color=InsoleBlue,style=MaterialTheme.typography.labelMedium)
                 Text(when(result.prediction.label) { "NORMAL"->"Normal";"ABNORMAL"->"Abnormal";else->"Data belum cukup" },style=MaterialTheme.typography.headlineLarge,modifier=Modifier.padding(vertical=12.dp))
-                if(result.windows.isEmpty())Text("Butuh kedua insole, sinkronisasi dan data berjalan valid.",color=InsoleMuted)
+                if(result.windows.isEmpty())Text(result.quality?.message ?: "Butuh kedua insole, sinkronisasi dan data berjalan valid.",color=InsoleMuted)
                 else {
-                    StatusLine("Jendela valid",result.windows.size.toString())
+                    StatusLine("Jendela dianalisis",result.windows.size.toString())
                     StatusLine("Rata-rata skor abnormal",result.prediction.abnormalProbability?.let { "%.1f%%".format(it*100) } ?: "—")
                     ResultTimeline(result.windows)
                 }
                 OutlinedButton(onClick={vm.shareDataset(result.folder)},enabled=!state.session.isSaving&&!state.session.isRecording,modifier=Modifier.fillMaxWidth()) { Text("Ekspor hasil & dataset") }
-                if(result.findings.isNotEmpty())Disclosure("Analisis pola langkah") { result.findings.forEach { Text(it,style=MaterialTheme.typography.bodySmall) } }
+                if (result.findings.isNotEmpty()) Disclosure("Analisis pola langkah") {
+                    result.findings.forEach { Text(it,style=MaterialTheme.typography.bodySmall) }
+                }
+                result.quality?.let { quality ->
+                    Disclosure("Kualitas data") {
+                        StatusLine("Jendela valid",quality.validWindows.toString()+" dari "+quality.possibleWindows)
+                        StatusLine("Cakupan","%.1f%%".format(quality.coveragePercent))
+                        StatusLine("Gerak valid","%.2f detik".format(quality.observedMotionSeconds))
+                        StatusLine("Model",result.modelVersion)
+                    }
+                }
             }
         }
     }

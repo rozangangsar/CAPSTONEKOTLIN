@@ -67,7 +67,7 @@ class DatasetRecorder(private val context: Context) {
                 .put("recordingMode", "received packets per available foot; bilateral frames only when synchronized")
                 .put("pressureTransform", "clamp((ESP_boot_unloaded_baseline - FDC_raw)/2000,0,65535)")
                 .put("amplitudeFlagsAvailable", false)
-                .put("modelInput", "100x15 at50Hz bilateral; per-window mean subtraction; scale2000; capstone-pressure15-heldout-rozan")
+                .put("modelInput", "pressure-v2 100x15 at 50 Hz, centered RMS per channel, floor 40, gain 0.20")
                 .put("sensorCountPerFoot", 8)
                 .put("imuEnabled", AcquisitionConfig.IMU_ENABLED && AcquisitionConfig.IMU_CAPTURE_ENABLED)
                 .put("calibrationDisplay", "fixed channel tare; zero floor within 3 noise standard deviations")

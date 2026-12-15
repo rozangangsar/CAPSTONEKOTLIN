@@ -17,6 +17,7 @@ data class RecordingAnalysis(
     val folder: String, val prediction: Prediction = Prediction(), val windows: List<WindowPrediction> = emptyList(),
     val modelVersion: String = "", val purpose: String = "", val error: String? = null,
     val findings: List<String> = emptyList(),
+    val quality: PressureQuality? = null,
 )
 
 /** RFC-style quoted CSV including embedded newlines in the operator's notes/labels. */

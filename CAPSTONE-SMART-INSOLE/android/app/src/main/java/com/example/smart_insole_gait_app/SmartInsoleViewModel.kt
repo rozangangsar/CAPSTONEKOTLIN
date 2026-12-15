@@ -145,9 +145,9 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val folder=savedFolder(path)
                 val frames=withContext(Dispatchers.IO) {
-                    val file=File(folder,"synchronized_frames.csv")
-                    require(file.length()<=30*1024*1024) { "Batas CSV 30 MB" }
-                    parseReplay(vault.text(folder,file.name))
+                    val input=loadPressureRecording(folder, vault.takeIf { it.owns(folder) })
+                    require(input.isNotEmpty()) { "Tidak ada frame sinkron untuk diputar ulang." }
+                    input
                 }
                 val metadata=JSONObject(withContext(Dispatchers.IO){vault.text(folder,"metadata.json")})
                 val baseline=metadata.optJSONObject("calibration")?.optJSONObject("pressure")
@@ -156,16 +156,23 @@ class SmartInsoleViewModel(application: Application) : AndroidViewModel(applicat
                 val gaitStates=mutableListOf(GaitSideState(),GaitSideState())
                 mutableState.update { it.copy(replayFolder=path,replayPlaying=true,selectedTab=AppTab.HOME,analysis=null) }
                 var previousTimestamp:Long?=null
-                for((index,frame) in frames.withIndex()) {
+                for((index,sample) in frames.withIndex()) {
                     ensureActive()
                     while(!state.value.replayPlaying)delay(50)
-                    val timestamp=frame.latestFrame!!.timestampNs
+                    val timestamp=sample.timestampNs
+                    fun packetFor(side: InsoleSide, values: List<Float>?): RawSensorPacket? =
+                        values?.let { RawSensorPacket("Replay",side,index.toLong(),timestamp/1000,it.map(Float::toInt),emptyList(),timestamp) }
+                    val left=packetFor(InsoleSide.LEFT,sample.observedLeft)
+                    val right=packetFor(InsoleSide.RIGHT,sample.observedRight)
+                    val frame=PipelineSnapshot(leftLive=left,rightLive=right,latestFrame=SynchronizedFrame(
+                        timestamp,null,null,left!=null,right!=null,0.0))
                     previousTimestamp?.let { delay(((timestamp-it)/1_000_000).coerceIn(1,1000)) }
                     previousTimestamp=timestamp
                     for((side,packet) in listOf(frame.leftLive,frame.rightLive).withIndex()) {
                         val profile=baseline?.optJSONObject(InsoleSide.values()[side].name)?.optJSONArray("baseline")
                         val response=packet?.sensorValues?.mapIndexed { c,v -> v-(profile?.optDouble(c)?:0.0) }
-                        val result=gait[side].process(timestamp,response)
+                        val observed=if (side==0) sample.observedLeft else sample.observedRight
+                        val result=gait[side].process(timestamp,observed?.map(Float::toDouble))
                         gaitStates[side]=gaitStates[side].copy(contactState=result.state,lastEvent=result.event?:gaitStates[side].lastEvent,cycleCount=gaitStates[side].cycleCount+if(result.completedCycle!=null)1 else 0)
                         histories[side].addLast(LiveSensorPoint(timestamp,packet?.sensorValues?:List(8){-1},response?.map { maxOf(0.0,it) }?:List(8){null}))
                         while(histories[side].size>500)histories[side].removeFirst()
