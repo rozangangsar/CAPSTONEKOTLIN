@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 
 class LiveSensorRepository(context: Context, private val scope: CoroutineScope) {
     private val config = SyncConfig()
-    private var synchronizer = DualInsoleSynchronizer(config)
+    private var synchronizer = DualInsoleSynchronizer(config, requireReply = true)
     private val ble = DualBleManager(context, scope)
     suspend fun configureWifi(side: InsoleSide, payload: ByteArray, pin: String? = null) = ble.configureWifi(side, payload, pin)
     private val leftGaitProcessor = AdaptivePressureGait(InsoleSide.LEFT)
@@ -54,7 +54,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             ble.events.collect { event ->
                 when (event) {
                     is BleEvent.Packet -> processPacket(event.value)
-                    is BleEvent.ClockAnchor -> synchronizer.addActiveClockAnchor(event.side, event.deviceUs, event.midpointAndroidNs, event.rttNs)
+                    is BleEvent.ClockAnchor -> synchronizer.syncReply(event.side, event.reply, event.sentNs, event.receivedNs)
                     is BleEvent.State -> updateConnection(event)
                 }
             }
@@ -97,7 +97,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
     private suspend fun processPacket(packet: RawSensorPacket) {
         val old = if (packet.side == InsoleSide.LEFT) latestLeftPacket else latestRightPacket
         if (old != null && (old.deviceId != packet.deviceId || packet.deviceTimestampUs < old.deviceTimestampUs)) {
-            synchronizer = DualInsoleSynchronizer(config)
+            synchronizer = DualInsoleSynchronizer(config, requireReply = true)
             resetGait()
             latestFrame = null
             (if (packet.side == InsoleSide.LEFT) leftHistory else rightHistory).clear()
@@ -162,7 +162,7 @@ class LiveSensorRepository(context: Context, private val scope: CoroutineScope) 
             resetGait()
             if (event.side == InsoleSide.LEFT) { latestLeftPacket = null; leftHistory.clear() }
             else { latestRightPacket = null; rightHistory.clear() }
-            synchronizer = DualInsoleSynchronizer(config)
+            synchronizer = DualInsoleSynchronizer(config, requireReply = true)
             latestFrame = null
         }
         val current = if (event.side == InsoleSide.LEFT) leftDevice else rightDevice

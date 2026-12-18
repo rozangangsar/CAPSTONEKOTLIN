@@ -4,6 +4,59 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 class DeviceClockModel(private val config: SyncConfig = SyncConfig()) {
+    // v2 uses a fixed ns/us conversion and the lowest corrected RTT over 20 s.
+    private data class Exchange(val at: Long, val offset: Long, val rtt: Long)
+    private val exchanges = ArrayDeque<Exchange>()
+    private var fourStamp = false
+    internal val usesFourStamps get() = fourStamp
+    private var legacy = false
+    internal val negotiated get() = fourStamp || legacy
+    internal val selectedRttNs get() = exchanges.minOfOrNull { it.rtt }
+    private var offsetNs = 0L
+    fun syncReply(reply: BleProtocol.ClockReply, h1: Long, h4: Long) {
+        if (h1 < 0 || h4 < h1 || h4 - h1 > 500_000_000L) return
+        val e2 = reply.receivedUs
+        if (e2 == null) {
+            if (!fourStamp) {
+                legacy = true
+                addActive(reply.sentUs, h1 + (h4 - h1) / 2, h4 - h1)
+            }
+            return
+        }
+        if (e2 < 0 || reply.sentUs < e2 || reply.sentUs > Long.MAX_VALUE / 1000L) return
+        val rtt = (h4 - h1) - (reply.sentUs - e2) * 1000L
+        if (rtt !in 0L..500_000_000L) return
+        if (!fourStamp) {
+            reset()
+            fourStamp = true
+        }
+        // Equivalent to ((h1 - e2_ns) + (h4 - e3_ns)) / 2.
+        exchanges.addLast(Exchange(h4, h1 - e2 * 1000L + rtt / 2, rtt))
+        refreshBest(h4)
+    }
+
+    private fun refresh(now: Long) {
+        if (exchanges.isEmpty() || now - exchanges.first().at < 20_000_000_000L) return
+        refreshBest(now)
+    }
+
+    private fun refreshBest(now: Long) {
+        if (!fourStamp) return
+        while (exchanges.isNotEmpty() && now - exchanges.first().at >= 20_000_000_000L)
+            exchanges.removeFirst()
+        val best = exchanges.minByOrNull { it.rtt }
+        if (best != null) offsetNs = best.offset
+        residualMs = if (best == null) Double.POSITIVE_INFINITY else sqrt(exchanges.map {
+            val delta = (it.offset - offsetNs) / 1e6
+            delta * delta
+        }.average())
+    }
+
+    fun canMapAt(now: Long): Boolean {
+        refresh(now)
+        return !fourStamp || (selectedRttNs ?: Long.MAX_VALUE) <= 20_000_000L
+    }
+
     private data class Anchor(val deviceUs: Double, val androidNs: Double, val weight: Double, val rttNs: Long)
     private val passiveAnchors = ArrayDeque<Anchor>()
     private val activeAnchors = ArrayDeque<Anchor>()
@@ -12,10 +65,14 @@ class DeviceClockModel(private val config: SyncConfig = SyncConfig()) {
     var residualMs: Double = Double.POSITIVE_INFINITY
         private set
     val driftPpm get() = (slope / 1000.0 - 1.0) * 1_000_000.0
-    val activeAnchorCount get() = activeAnchors.size
-    val stable get() = (activeAnchors.size >= 4 || passiveAnchors.size >= config.minClockSamples) && residualMs <= config.degradedResidualMs
+    val activeAnchorCount get() = if (fourStamp) exchanges.size else activeAnchors.size
+    val stable get() = if (fourStamp) (selectedRttNs ?: Long.MAX_VALUE) <= 20_000_000L else (activeAnchors.size >= 4 || passiveAnchors.size >= config.minClockSamples) && residualMs <= config.degradedResidualMs
 
     fun reset() {
+        fourStamp = false
+        legacy = false
+        exchanges.clear()
+        offsetNs = 0
         passiveAnchors.clear()
         activeAnchors.clear()
         slope = 1000.0
@@ -24,19 +81,20 @@ class DeviceClockModel(private val config: SyncConfig = SyncConfig()) {
     }
 
     fun add(deviceTimestampUs: Long, androidTimestampNs: Long, weight: Double = 1.0) {
+        if (fourStamp) return
         passiveAnchors.addLast(Anchor(deviceTimestampUs.toDouble(), androidTimestampNs.toDouble(), weight, Long.MAX_VALUE))
         while (passiveAnchors.size > 3000) passiveAnchors.removeFirst()
         fit()
     }
 
-    fun addActive(deviceTimestampUs: Long, androidTimestampNs: Long, rttNs: Long) {
+    private fun addActive(deviceTimestampUs: Long, androidTimestampNs: Long, rttNs: Long) {
         val rttMs = (rttNs / 1_000_000.0).coerceAtLeast(0.5)
         activeAnchors.addLast(Anchor(deviceTimestampUs.toDouble(), androidTimestampNs.toDouble(), 1.0 / rttMs, rttNs))
         while (activeAnchors.size > 64) activeAnchors.removeFirst()
         fit()
     }
 
-    fun map(deviceTimestampUs: Long): Long = (slope * deviceTimestampUs + intercept).toLong()
+    fun map(deviceTimestampUs: Long): Long = if (fourStamp) deviceTimestampUs * 1000L + offsetNs else (slope * deviceTimestampUs + intercept).toLong()
 
     private fun fit() {
         val source: Collection<Anchor> = if (activeAnchors.size >= 4) {
@@ -139,6 +197,7 @@ class SampleRingBuffer(private val capacity: Int) {
         samples.addLast(sample)
         while (samples.size > capacity) samples.removeFirst()
     }
+    fun earliest() = samples.firstOrNull()?.mappedAndroidTimestampNs
     fun latestTimestamp(): Long? = samples.lastOrNull()?.mappedAndroidTimestampNs
 
     fun sampleAt(timestampNs: Long, config: SyncConfig): MappedSensorSample? {
@@ -161,7 +220,10 @@ class SampleRingBuffer(private val capacity: Int) {
     }
 }
 
-class DualInsoleSynchronizer(private val config: SyncConfig = SyncConfig()) {
+class DualInsoleSynchronizer(
+    private val config: SyncConfig = SyncConfig(),
+    private val requireReply: Boolean = false,
+) {
     val leftClock = DeviceClockModel(config)
     val rightClock = DeviceClockModel(config)
     val leftTracker = SequenceTracker()
@@ -171,8 +233,12 @@ class DualInsoleSynchronizer(private val config: SyncConfig = SyncConfig()) {
     private var nextTimelineNs: Long? = null
     private var lastLeftReceiveNs: Long? = null
     private var lastRightReceiveNs: Long? = null
-    fun addActiveClockAnchor(side: InsoleSide, deviceUs: Long, midpointAndroidNs: Long, rttNs: Long = 0) {
-        clock(side).addActive(deviceUs, midpointAndroidNs, rttNs)
+    fun syncReply(side: InsoleSide, reply: BleProtocol.ClockReply, h1: Long, h4: Long) {
+        val model = clock(side)
+        val oldOffset = model.map(0)
+        val active = model.usesFourStamps
+        model.syncReply(reply, h1, h4)
+        if (model.usesFourStamps && (!active || model.map(0) != oldOffset)) buffer(side).clear()
     }
 
     fun accept(packet: RawSensorPacket): List<SynchronizedFrame> {
@@ -183,14 +249,30 @@ class DualInsoleSynchronizer(private val config: SyncConfig = SyncConfig()) {
             buffer(packet.side).clear()
             nextTimelineNs = null
         }
-        clock.add(packet.deviceTimestampUs, packet.androidReceiveTimestampNs)
-        if (!packet.sensorDataValid) return emptyList()
+        val now = packet.androidReceiveTimestampNs
+        if (!leftClock.canMapAt(now) || !rightClock.canMapAt(now)) {
+            leftBuffer.clear()
+            rightBuffer.clear()
+            return emptyList()
+        }
+        clock.add(packet.deviceTimestampUs, now)
+        if (!packet.sensorDataValid || (requireReply && !clock.negotiated)) return emptyList()
         val mapped = MappedSensorSample(packet, clock.map(packet.deviceTimestampUs))
-        buffer(packet.side).add(mapped)
+        val ring = buffer(packet.side)
+        if (clock.usesFourStamps && abs(now - mapped.mappedAndroidTimestampNs) > 100_000_000L) {
+            ring.clear()
+            return emptyList()
+        }
+        if ((ring.latestTimestamp() ?: Long.MIN_VALUE) >= mapped.mappedAndroidTimestampNs) ring.clear()
+        ring.add(mapped)
         if (packet.side == InsoleSide.LEFT) lastLeftReceiveNs = packet.androidReceiveTimestampNs else lastRightReceiveNs = packet.androidReceiveTimestampNs
 
         if (!leftClock.stable || !rightClock.stable) return emptyList()
-        if (nextTimelineNs == null) {
+        if (leftClock.usesFourStamps || rightClock.usesFourStamps) {
+            val first = maxOf(leftBuffer.earliest() ?: return emptyList(), rightBuffer.earliest() ?: return emptyList())
+            val period = config.samplePeriodNs
+            nextTimelineNs = maxOf(nextTimelineNs ?: 0L, ((first + period - 1) / period) * period)
+        } else if (nextTimelineNs == null) {
             val start = maxOf(leftBuffer.latestTimestamp() ?: return emptyList(), rightBuffer.latestTimestamp() ?: return emptyList())
             nextTimelineNs = start - start % config.samplePeriodNs
         }
@@ -212,6 +294,8 @@ class DualInsoleSynchronizer(private val config: SyncConfig = SyncConfig()) {
     }
 
     fun quality(nowNs: Long): SyncQuality {
+        if (requireReply && (!leftClock.negotiated || !rightClock.negotiated)) return SyncQuality.SYNCING
+        if (!leftClock.canMapAt(nowNs) || !rightClock.canMapAt(nowNs)) return SyncQuality.SYNCING
         if (lastLeftReceiveNs == null || lastRightReceiveNs == null) return SyncQuality.LOST
         if (nowNs - lastLeftReceiveNs!! > config.staleAfterNs || nowNs - lastRightReceiveNs!! > config.staleAfterNs) return SyncQuality.LOST
         if (!leftClock.stable || !rightClock.stable) return SyncQuality.SYNCING

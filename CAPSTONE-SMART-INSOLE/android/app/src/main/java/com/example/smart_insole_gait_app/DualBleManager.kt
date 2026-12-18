@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface BleEvent {
     data class Packet(val value: RawSensorPacket) : BleEvent
-    data class ClockAnchor(val side: InsoleSide, val deviceUs: Long, val midpointAndroidNs: Long, val rttNs: Long) : BleEvent
+    data class ClockAnchor(val side: InsoleSide, val reply: BleProtocol.ClockReply, val sentNs: Long, val receivedNs: Long) : BleEvent
     data class State(val side: InsoleSide, val deviceId: String?, val status: ConnectionStatus, val message: String? = null) : BleEvent
 }
 
@@ -148,6 +148,7 @@ private class InsoleConnection(
     private val descriptors = ArrayDeque<BluetoothGattDescriptor>()
     private val requestIds = AtomicInteger()
     private val pendingSync = ConcurrentHashMap<Int, Long>()
+    @Volatile private var clockVersion = 0
     private var syncJob: Job? = null
     private var staleJob: Job? = null
     @Volatile private var lastNotificationNs = 0L
@@ -244,6 +245,8 @@ private class InsoleConnection(
             if (statusCode == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
                 gatt = currentGatt
                 update(ConnectionStatus.DISCOVERING)
+                // Ask for a shorter interval. Android and the peripheral negotiate it.
+                currentGatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 if (!currentGatt.requestMtu(517)) currentGatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || statusCode != BluetoothGatt.GATT_SUCCESS) {
                 syncJob?.cancel()
@@ -355,20 +358,36 @@ private class InsoleConnection(
             dataUuid -> BleProtocol.decodeSensorPacket(deviceId ?: expectedName, value, now)
                 ?.takeIf { it.side == side }
                 ?.let { lastNotificationNs = now; events.trySend(BleEvent.Packet(it)) }
-            controlUuid -> BleProtocol.decodeSyncResponse(value)?.let { (requestId, deviceUs) ->
-                val sent = pendingSync.remove(requestId) ?: return
+            controlUuid -> BleProtocol.decodeSyncResponse(value)?.let { reply ->
+                val sent = pendingSync.remove(reply.id) ?: return
+                if (reply.receivedUs != null) clockVersion = BleProtocol.CLOCK_V2
+                else if (clockVersion == 0) clockVersion = BleProtocol.VERSION
+                else if (clockVersion != BleProtocol.VERSION) return
                 lastNotificationNs = now
-                events.trySend(BleEvent.ClockAnchor(side, deviceUs, sent + (now - sent) / 2, now - sent))
+                events.trySend(BleEvent.ClockAnchor(side, reply, sent, now))
             }
         }
     }
 
     private fun startClockSync() {
         syncJob?.cancel()
+        clockVersion = 0
         syncJob = scope.launch {
+            var probes = 0
             while (isActive && status == ConnectionStatus.CONNECTED) {
-                if (!pairBusy) sendSyncRequest()
-                delay(2_000)
+                if (!pairBusy) {
+                    // Probe v2 first. Legacy firmware rejects it, so alternate until a reply.
+                    val known = clockVersion
+                    val version = if (known != 0) known else if (probes % 2 == 0) BleProtocol.CLOCK_V2 else BleProtocol.VERSION
+                    probes++
+                    sendSyncRequest(version)
+                }
+                delay(when {
+                    clockVersion == 0 -> 750L
+                    clockVersion == BleProtocol.CLOCK_V2 && probes < 8 -> 250L
+                    clockVersion == BleProtocol.CLOCK_V2 -> 5_000L
+                    else -> 2_000L
+                })
             }
         }
     }
@@ -389,11 +408,11 @@ private class InsoleConnection(
     }
 
     @SuppressLint("MissingPermission")
-    private fun sendSyncRequest() {
+    private fun sendSyncRequest(version: Int) {
         val currentGatt = gatt ?: return
         val characteristic = controlCharacteristic ?: return
         val id = requestIds.getAndIncrement() and 0xffff
-        val value = BleProtocol.syncRequest(id)
+        val value = BleProtocol.syncRequest(id, version)
         val sent = SystemClock.elapsedRealtimeNanos()
         pendingSync[id] = sent
         val started = if (Build.VERSION.SDK_INT >= 33) {
@@ -405,7 +424,6 @@ private class InsoleConnection(
             @Suppress("DEPRECATION")
             currentGatt.writeCharacteristic(characteristic)
         }
-        if (!started) pendingSync.remove(id)
         if (!started) pendingSync.remove(id)
         pendingSync.entries.removeIf { sent - it.value > 10_000_000_000L }
     }

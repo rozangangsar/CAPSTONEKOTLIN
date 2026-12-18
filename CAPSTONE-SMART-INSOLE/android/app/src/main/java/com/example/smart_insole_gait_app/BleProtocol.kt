@@ -43,18 +43,30 @@ object BleProtocol {
                 (if (flags and 0x08 == 0) 15 else 0) or (if (flags and 0x10 == 0) 240 else 0) else 0)
     }
 
-    fun syncRequest(requestId: Int): ByteArray = ByteBuffer.allocate(4)
+    const val CLOCK_V2 = 2
+    data class ClockReply(val id: Int, val receivedUs: Long?, val sentUs: Long)
+
+    fun syncRequest(requestId: Int, version: Int = CLOCK_V2): ByteArray = ByteBuffer.allocate(4)
         .order(ByteOrder.LITTLE_ENDIAN)
         .put(SYNC_REQUEST.toByte())
-        .put(VERSION.toByte())
+        .put(version.toByte())
         .putShort(requestId.toShort())
         .array()
 
-    fun decodeSyncResponse(bytes: ByteArray): Pair<Int, Long>? {
-        if (bytes.size != 12) return null
+    fun decodeSyncResponse(bytes: ByteArray): ClockReply? {
+        if (bytes.size != 12 && bytes.size != 20) return null
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (buffer.get().toInt() and 0xff != SYNC_RESPONSE || buffer.get().toInt() and 0xff != VERSION) return null
-        return (buffer.short.toInt() and 0xffff) to buffer.long
+        if (buffer.get().toInt() != SYNC_RESPONSE) return null
+        val version = buffer.get().toInt()
+        val id = buffer.short.toInt() and 0xffff
+        val e2 = when {
+            version == CLOCK_V2 && bytes.size == 20 -> buffer.long
+            version == VERSION && bytes.size == 12 -> null
+            else -> return null
+        }
+        val e3 = buffer.long
+        if ((e2 ?: 0L) < 0 || e3 < (e2 ?: 0L) || e3 > Long.MAX_VALUE / 1000L) return null
+        return ClockReply(id, e2, e3)
     }
 
     internal fun crc16(bytes: ByteArray, length: Int = bytes.size): Int {
